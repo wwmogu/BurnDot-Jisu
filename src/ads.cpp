@@ -22,47 +22,37 @@ const Line kLines[] = {
      "Thanks for opening this unofficial parody of BurnDot. Watch this splash for 5 seconds. No bundleware will be "
      "installed, and the 8.88 million tokens will not arrive.",
      "感谢打开这款非官方的 BurnDot 整活版。本则开机小广告仅供观赏 5 秒：不会安装全家桶，888 万 Token 也不会到账。"},
-    {"pop1Title", "You qualified for the Speed Family Pack", "恭喜抽中「极速全家桶」体验资格"},
-    {"pop1Body",
-     "Includes a fake boot boost, imaginary memory compression, and a complimentary air membership. Nothing will be "
-     "installed.",
-     "内含开机加速、内存压缩和一份空气会员。点了也不会安装任何东西。"},
-    {"pop2Title", "SVIP is 0.00 this week (still a joke)", "本周特价：开通 SVIP 只需 0.00 元"},
-    {"pop2Body",
-     "The payment button is painted on. The next popup will still appear.",
-     "付款按钮是画上去的，下一则广告照样来。"},
-    {"pop3Title", "Today's slacking quota looks complete", "检测到您今日摸鱼达标"},
-    {"pop3Body",
-     "We recommend the imaginary Slacking Shield. This is a joke and will not change your system.",
-     "建议领取「摸鱼保护罩」。这是玩笑，不会改你的系统。"},
-    {"pop4Title", "One-click boot boost is pre-warmed", "一键开机加速已预热完成"},
-    {"pop4Body",
-     "The fan is still the same fan. We will not install a startup item.",
-     "风扇还是那个风扇。我们不会添加任何开机启动项。"},
-    {"pop5Title", "Congratulations, you are user 100,001", "恭喜成为第 100001 位「快人一步」用户"},
-    {"pop5Body",
-     "The queue is made up, and so is the gift pack.",
-     "排队是编的，礼包也是编的。可以关掉这则广告。"},
-    {"pop6Title", "Token spend looks a bit toasty", "Token 烧得有点旺呀"},
-    {"pop6Body",
-     "A complimentary 'cooling service' has been booked. It does nothing. This is satire, not a bill.",
-     "已为您预约「降温服务」，实际效果为零。这是讽刺，不是账单。"},
-    {"pop7Title", "Found 3 skippable optimizations", "发现 3 个可优化项（均可忽略）"},
-    {"pop7Body",
-     "No viruses found, and no coupons either. Please go back to writing code.",
-     "未发现病毒，也未发现优惠券。请继续写代码。"},
-    {"pop8Title", "A deluxe skin is waiting to be unlocked", "您的「尊享皮肤」待解锁"},
-    {"pop8Body",
-     "The unlock button is fake, and the skin does not exist.",
-     "解锁按钮是假的，皮肤也不存在。"},
-    {"pop9Title", "A made-up startup checkup", "一份编出来的开机体验报告"},
-    {"pop9Body",
-     "Conclusion: we will not add anything to startup. This is not a system warning.",
-     "结论：一个启动项都不会被我们添加。这不是系统警告。"},
-    {"pop10Title", "Today's ad quota is already overfilled", "今日广告份额已超额完成"},
-    {"pop10Body",
-     "One more popup would be a 'super bonus'. You can also turn the ads off now.",
-     "再弹一次就算「超级加倍」。当然也可以马上关掉广告。"},
+    {"takeoutTitle", "Shrimp and egg fried rice", "虾仁蛋炒饭"},
+    {"takeoutBody", "Desktop pickup only. Bring your own cutlery.", "限桌面自取，餐具请自备。"},
+    {"takeoutClaim", "Claim a free meal voucher", "领 0 元餐券"},
+    {"takeoutClaimedTitle", "Meal voucher received", "餐券已到账"},
+    {"takeoutClaimedBody", "Pickup location: your desktop. Bring a spoon.", "取餐地点：电脑桌面。勺子请自备。"},
+    {"takeoutPlay", "Add the voucher to a group order", "拿餐券去凑单"},
+    {"dramaTitle", "Boss, the weekly report bounced", "总裁，周报退回了"},
+    {"dramaBody", "She sent her resignation to the weekly report chat.", "她把辞职信发进了周报群。"},
+    {"dramaWatch", "Watch episode 1 for free", "免费看第 1 集"},
+    {"dramaOneTitle", "Episode 1: Wrong chat", "第 1 集 · 手滑"},
+    {"dramaOneBody", "Her: Wrong chat!\nBoss: Too late. Downloaded.", "她：发错群了！\n老板：晚了，我已下载。"},
+    {"dramaTwoTitle", "Episode 2: One comment", "第 2 集 · 有一处批注"},
+    {"dramaTwoBody", "Boss: See my note on page two.\nHer: My reason for quitting needs edits?",
+     "老板：第二页，看批注。\n她：离职理由也要改？"},
+    {"dramaThreeTitle", "Episode 3: Save as", "第 3 集 · 另存为"},
+    {"dramaThreeBody", "Boss: Lend me the template. I'm quitting too.\nHer: Then who signs my report?",
+     "老板：模板借我，我也要走。\n她：那我的周报谁批？"},
+    {"dramaNext", "Next episode", "下一集"},
+    {"dramaFinish", "Roll credits and clock out", "看完收工"},
+    {"blindBoxTitle", "Mystery requirement box", "需求盲盒"},
+    {"blindBoxBody", "Common pull: change a color. Rare pull: redesign the interface.", "常规款改个颜色，隐藏款重做界面。"},
+    {"blindBoxOpen", "Open a box for free", "免费拆一盒"},
+    {"blindBoxRareTitle", "Rare pull: redesign the interface", "隐藏款：重做界面"},
+    {"blindBoxRareBody", "Bonus requirement: stay compatible with yesterday.", "附赠小需求一件：兼容昨天。"},
+    {"blindBoxPlay", "Sign for it at the parcel station", "去驿站签收"},
+    {"couponTitle", "Clock-out coupon booster", "下班膨胀券"},
+    {"couponBody", "Tap to see how early you can leave today.", "点一下，看看今天能早走多久。"},
+    {"couponBoost", "Boost now", "立即膨胀"},
+    {"couponBoostedTitle", "Your clock-out coupon grew", "下班券已膨胀"},
+    {"couponBoostedBody", "Valid after work only. The time clock has final say.", "仅限下班后使用。解释权归打卡机。"},
+    {"couponPlay", "Group up to clock out", "去凑下班单"},
     {"tick1", "Breaking: someone put a family pack inside a cost tracker (they did not; this is a joke)",
      "震惊！有人把全家桶装进了烧钱统计里（没有，这是玩笑）"},
     {"tick2", "Experts say dragging the ball left boosts boot time (it does not)",
@@ -75,15 +65,35 @@ const Line kLines[] = {
     {"tick6", "Rumor that SVIP removes ads; we checked, it is only a button", "传闻 SVIP 可免除广告，经核实只是个按钮"},
     {"tick7", "Live: a ticker is scrolling under your usage numbers for no practical reason",
      "现场直播：有人正在认真看这行滚动字"},
+    {"tick8", "Tonight's auction lot is an empty calendar slot. Someone just booked a meeting to discuss it.",
+     "今晚拍卖一格空日历，刚被人约去开会讨论底价"},
+    {"tick9", "The spinner has completed a marathon. The progress bar is still tying its shoes.",
+     "加载圈已跑完马拉松，进度条还在系鞋带"},
+    {"tick10", "The office canteen serves alphabet soup today. Anyone who finds a bug gets seconds.",
+     "食堂今日供应字母汤，捞出 BUG 的同学可以免费重打一碗"},
+    {"tick11", "The undo club has canceled its opening ceremony. Now it wants to undo the cancellation.",
+     "撤销键协会宣布取消成立大会，随后申请撤销取消"},
+    {"tick12", "One more for the clock-out group deal! The compiler says it needs another minute.",
+     "下班拼单还差编译器，它说再等一分钟"},
+    {"tick13", "Collect five stamps for a Friday. Friday stamps are issued on Saturdays.",
+     "集齐五枚章兑换周五，周五章仅限周六领取"},
+    {"tick14", "There's a semicolon in the parcel locker. Three programmers are still debating which line it belongs on.",
+     "快递柜里有个分号，三位程序员还在争它该放哪一行"},
     {"oneClickClean", "One-click Clean", "一键清理"},
     {"oneClickBoost", "One-click Boost", "一键加速"},
     {"gagWorking", "Working… {n}%", "正在处理… {n}%"},
     {"clean1", "Saved 0 tokens (for entertainment only)", "已为您节省 0 个 Token（仅供娱乐）"},
     {"clean2", "Cleaned 0 files, because we will not touch your files", "已清理 0 个文件，因为我们不会动你的文件"},
     {"clean3", "Scan complete: found some humor and put it back", "扫描完成：幽默感已放回原处"},
+    {"clean4", "Swept yesterday's deadline under the rug", "已把昨天的截止日期扫进地毯底下"},
+    {"clean5", "Found three identical Mondays. HR insists you keep them.", "扫出三个重复的周一，人事要求保留"},
     {"boost1", "Boost complete: efficiency +0.00%", "加速成功：效率 +0.00%"},
     {"boost2", "The imaginary fan is now at maximum", "想象中的风扇已调到最大"},
     {"boost3", "Optimization done. A walk would actually help", "优化完成。去散步更有用"},
+    {"boost4", "Your coffee is running at double espresso speed", "咖啡加速成功，美式现已升级为双倍浓缩"},
+    {"boost5", "Switched to the express queue for waiting", "等待速度翻倍，现在每秒能等两秒"},
+    {"arcadeTitle", "Break Room Arcade", "摸鱼营业厅"},
+    {"arcadeVisit", "Visit the Break Room Arcade", "逛逛摸鱼营业厅"},
     {"groupAds", "Ads", "广告"},
     {"adIntensity", "Ad intensity", "广告强度"},
     {"intensityOff", "Off", "关闭"},
@@ -148,28 +158,47 @@ bool has_string(std::string_view id) {
     return false;
 }
 
-const std::vector<Copy>& popup_catalog() {
-    static const std::vector<Copy> catalog = {
-        {"pop1Title", "pop1Body"}, {"pop2Title", "pop2Body"}, {"pop3Title", "pop3Body"},
-        {"pop4Title", "pop4Body"}, {"pop5Title", "pop5Body"}, {"pop6Title", "pop6Body"},
-        {"pop7Title", "pop7Body"}, {"pop8Title", "pop8Body"}, {"pop9Title", "pop9Body"},
-        {"pop10Title", "pop10Body"},
+const std::vector<Campaign>& popup_catalog() {
+    static constexpr AdFrame takeout[] = {
+        {"takeoutTitle", "takeoutBody", "takeoutClaim"},
+        {"takeoutClaimedTitle", "takeoutClaimedBody", "takeoutPlay"},
+    };
+    static constexpr AdFrame drama[] = {
+        {"dramaTitle", "dramaBody", "dramaWatch"},
+        {"dramaOneTitle", "dramaOneBody", "dramaNext"},
+        {"dramaTwoTitle", "dramaTwoBody", "dramaNext"},
+        {"dramaThreeTitle", "dramaThreeBody", "dramaFinish"},
+    };
+    static constexpr AdFrame blind_box[] = {
+        {"blindBoxTitle", "blindBoxBody", "blindBoxOpen"},
+        {"blindBoxRareTitle", "blindBoxRareBody", "blindBoxPlay"},
+    };
+    static constexpr AdFrame coupon[] = {
+        {"couponTitle", "couponBody", "couponBoost"},
+        {"couponBoostedTitle", "couponBoostedBody", "couponPlay"},
+    };
+    static const std::vector<Campaign> catalog = {
+        {CreativeStyle::Takeout, takeout},
+        {CreativeStyle::Drama, drama},
+        {CreativeStyle::BlindBox, blind_box},
+        {CreativeStyle::Coupon, coupon},
     };
     return catalog;
 }
 
 const std::vector<const char*>& ticker_ids() {
-    static const std::vector<const char*> ids = {"tick1", "tick2", "tick3", "tick4", "tick5", "tick6", "tick7"};
+    static const std::vector<const char*> ids = {"tick1", "tick2", "tick3", "tick4", "tick5", "tick6", "tick7",
+                                                 "tick8", "tick9", "tick10", "tick11", "tick12", "tick13", "tick14"};
     return ids;
 }
 
 const std::vector<const char*>& clean_result_ids() {
-    static const std::vector<const char*> ids = {"clean1", "clean2", "clean3"};
+    static const std::vector<const char*> ids = {"clean1", "clean2", "clean3", "clean4", "clean5"};
     return ids;
 }
 
 const std::vector<const char*>& boost_result_ids() {
-    static const std::vector<const char*> ids = {"boost1", "boost2", "boost3"};
+    static const std::vector<const char*> ids = {"boost1", "boost2", "boost3", "boost4", "boost5"};
     return ids;
 }
 

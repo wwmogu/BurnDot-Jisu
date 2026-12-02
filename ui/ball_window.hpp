@@ -13,7 +13,7 @@ public:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
     static bool contains(int x, int y, int extent);
     static void paint(ID2D1RenderTarget&, const burndot::PanelModel&, IDWriteTextFormat* value_font,
-                      IDWriteTextFormat* caption_font, std::wstring_view value, std::wstring_view caption);
+                      IDWriteTextFormat* caption_font, std::wstring_view value, std::wstring_view caption, bool has_promo);
     static void present(HWND, HDC screen, HDC surface, int extent, int opacity_percent);
 
 private:

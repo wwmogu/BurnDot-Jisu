@@ -56,6 +56,7 @@ struct PanelLayout {
     int expanded_row = -1;
     bool scroll_rows = false;
     DipRect row_viewport;
+    DipRect header_banner;
     int row_content_height = 0;
     DipRect chart;
     bool show_chart = true;
@@ -67,7 +68,7 @@ struct PanelLayout {
 };
 
 // avail_h is the card height that fits in the work area. expanded_row is -1 or 0..4.
-inline PanelLayout layout_panel(const PanelModel& model, int expanded_row, int avail_h) {
+inline PanelLayout layout_panel(const PanelModel& model, int expanded_row, int avail_h, int banner_h = 0) {
     const int pad = 16;
     const int inner_w = 400 - pad * 2;
     const int left = pad;
@@ -87,6 +88,12 @@ inline PanelLayout layout_panel(const PanelModel& model, int expanded_row, int a
         push(static_cast<int>(PanelHit::Settings), left + inner_w - 28 * 2 - 4, y + 10, 28, 28);
         push(static_cast<int>(PanelHit::Close), left + inner_w - 28, y + 10, 28, 28);
         y += 48;
+        if (banner_h > 0) {
+            const int height = level == CompactLevel::Full || level == CompactLevel::NoChart
+                                   ? banner_h : std::min(banner_h, 52);
+            layout.header_banner = {left, y, inner_w, height};
+            y += height + 8;
+        }
         const int pill_w = (inner_w - 12) / 4;
         const int pills[] = {static_cast<int>(PanelHit::RangeToday), static_cast<int>(PanelHit::RangeWeek),
                              static_cast<int>(PanelHit::RangeMonth), static_cast<int>(PanelHit::RangeMore)};
@@ -114,7 +121,8 @@ inline PanelLayout layout_panel(const PanelModel& model, int expanded_row, int a
             push(static_cast<int>(PanelHit::ShowFolders), left, y, 180, 28);
             y += 36;
         } else if (layout.scroll_rows) {
-            const int footer_block = 56 + pad + (layout.show_chart ? 88 : 0) + 8;
+            const int notices_h = 16 * std::min(static_cast<int>(model.notices.size()), 2);
+            const int footer_block = 56 + pad + (layout.show_chart ? 88 : 0) + 8 + notices_h;
             int view_h = avail_h - rows_top - footer_block;
             if (view_h < layout.row_height) view_h = layout.row_height;
             layout.row_viewport = DipRect{left, rows_top, inner_w, view_h};

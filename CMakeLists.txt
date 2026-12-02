@@ -146,7 +146,8 @@ if(WIN32)
   add_executable(burndot-jisu WIN32
     ui/win_app.cpp ui/ball_window.cpp ui/panel_window.cpp ui/details_window.cpp
     ui/settings_window.cpp ui/report_window.cpp ui/dialog_paint.cpp ui/action_strip.cpp
-    ui/dpi.cpp ui/surface.cpp ui/panel_paint.cpp ui/source_row.cpp ui/access.cpp ui/ads.cpp
+    ui/dpi.cpp ui/surface.cpp ui/panel_paint.cpp ui/source_row.cpp ui/access.cpp ui/ads.cpp ui/arcade_window.cpp
+    ui/ad_creative.cpp ui/panel_promo.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/burndot.rc
     ${CMAKE_CURRENT_BINARY_DIR}/burndot_version.rc)
   add_executable(burndot-jisu-cli cli/cli.cpp cli/win_main.cpp ${CMAKE_CURRENT_BINARY_DIR}/burndot_version.rc)

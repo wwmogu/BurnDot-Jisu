@@ -9,6 +9,7 @@
 # Binary data.
 *.bin binary
 *.ico binary
+*.bmp binary
 *.png binary
 *.zst binary
 

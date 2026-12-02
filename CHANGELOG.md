@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added a Chinese offline arcade with an exact-total shopping puzzle and a parcel matching game. Open it from a notice or the ball menu. Scheduled ads pause during play.
+- Added four playable parody campaigns, three original product and drama images embedded in the Windows executable, and a ball-menu screening room for previewing each campaign.
+- Added on-device coupon reveals, a three-part office drama, blind-box unboxing, new ticker headlines and gag results. Every notice has a direct disable button.
+- Added a clickable campaign banner above the usage panel's range controls. At the default intensity it rotates every ten seconds and pauses while hovered or keyboard-focused. Its disable button turns off ads throughout the app.
+- App-drawn desktop notices now stack upward from the work area's bottom-right corner and avoid the floating ball. At the default intensity the first notice arrives six to ten seconds after the splash closes. Click its action button to continue the campaign.
+
 ## 0.5.1-jisu1
 
 - Based on BurnDot 0.5.1 (https://github.com/wwmogu/BurnDot).

@@ -1,4 +1,5 @@
 #include "settings_window.hpp"
+#include "ads.hpp"
 #include "native_properties.hpp"
 #include "utf.hpp"
 #include "ui_strings.hpp"
@@ -324,6 +325,7 @@ void SettingsWindow::run_modal(HWND window, HWND owner, HWND panel) {
         const auto got = GetMessageW(&msg, nullptr, 0, 0);
         if (!got) PostQuitMessage(static_cast<int>(msg.wParam));
         if (got <= 0) break;
+        if (ads().route_ad_message(msg)) continue;
         if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
             (msg.hwnd == zone_box || IsChild(zone_box, msg.hwnd))) {
             const LRESULT count = SendMessageW(zone_box, CB_GETCOUNT, 0, 0);

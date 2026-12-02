@@ -106,7 +106,7 @@ bool BallWindow::contains(int x, int y, int extent) {
 }
 
 void BallWindow::paint(ID2D1RenderTarget& rt, const burndot::PanelModel& model, IDWriteTextFormat* font,
-                       IDWriteTextFormat* caption_font, std::wstring_view value, std::wstring_view caption) {
+                       IDWriteTextFormat* caption_font, std::wstring_view value, std::wstring_view caption, bool has_promo) {
     using burndot::BallVisual;
     const bool scanning = model.ball == BallVisual::Scanning || model.ball == BallVisual::Refreshing;
     const auto ring = model.ball == BallVisual::Failed               ? theme::bad
@@ -127,6 +127,12 @@ void BallWindow::paint(ID2D1RenderTarget& rt, const burndot::PanelModel& model, 
     Canvas canvas(&rt);
     canvas.text(value, font, {4, model.show_caption ? 16.f : 4.f, 60, model.show_caption ? 40.f : 60.f}, theme::ink);
     if (model.show_caption) canvas.text(caption, caption_font, {6, 36, 58, 52}, theme::muted);
+    if (has_promo && caption_font) {
+        const auto red = theme::high_contrast() ? theme::system_rgb(COLOR_HIGHLIGHT) : 0xD92F30u;
+        const auto paper = theme::high_contrast() ? theme::system_rgb(COLOR_HIGHLIGHTTEXT) : 0xFFFFFFu;
+        canvas.round({14, 1, 49, 16}, 7, red);
+        canvas.text(L"广告", caption_font, {14, 1, 49, 16}, paper);
+    }
 }
 
 void BallWindow::present(HWND hwnd, HDC screen, HDC surface, int extent, int opacity_percent) {

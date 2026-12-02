@@ -1,9 +1,12 @@
 #include "ads.hpp"
+#include "arcade_window.hpp"
+#include "ad_creative.hpp"
 
 #include "utf.hpp"
 #include "burndot/geometry.hpp"
 
 #include <chrono>
+#include <new>
 #include <cmath>
 #include <algorithm>
 #include <windowsx.h>
@@ -11,14 +14,25 @@
 namespace ui {
 namespace {
 
-constexpr int kSplashW = 340;
-constexpr int kSplashH = 210;
-constexpr int kPopupW = 300;
-constexpr int kPopupH = 180;
-constexpr int kCloseDip = 14;
+constexpr int kNotificationW = 350;
+constexpr int kNotificationH = 154;
+constexpr int kPopupW = 360;
+constexpr int kPopupH = 222;
+constexpr DWORD kNoticeStyle = WS_POPUP | WS_BORDER | WS_CLIPCHILDREN;
+constexpr DWORD kNoticeEx = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
 constexpr int kGapDip = 12;
+constexpr int kTickerBadgeDip = 92;
+constexpr int kPrimaryAction = 21;
+constexpr int kDisableAds = 22;
 
-AdChrome* g_ads = nullptr;
+struct Notice {
+    AdChrome& host;
+    const jisu::Campaign& campaign;
+    bool splash;
+    bool compact;
+    std::int64_t expires_at = 0;
+    std::size_t frame = 0;
+};
 
 std::int64_t steady_ms() {
     using clock = std::chrono::steady_clock;
@@ -30,61 +44,14 @@ bool current_chinese = false;
 
 COLORREF bg_color() { return high_contrast() ? GetSysColor(COLOR_WINDOW) : RGB(248, 244, 232); }
 COLORREF ink_color() { return high_contrast() ? GetSysColor(COLOR_WINDOWTEXT) : RGB(40, 36, 30); }
-COLORREF muted_color() { return high_contrast() ? GetSysColor(COLOR_GRAYTEXT) : RGB(150, 148, 142); }
+COLORREF muted_color() { return high_contrast() ? GetSysColor(COLOR_WINDOWTEXT) : RGB(100, 91, 77); }
 COLORREF accent_color() { return high_contrast() ? GetSysColor(COLOR_HIGHLIGHT) : RGB(196, 120, 40); }
-COLORREF close_fg() { return high_contrast() ? GetSysColor(COLOR_WINDOWTEXT) : RGB(168, 166, 160); }
-COLORREF close_bg() { return high_contrast() ? GetSysColor(COLOR_WINDOW) : RGB(230, 226, 214); }
 
 HFONT make_font(HWND hwnd, int dip, bool bold, bool chinese) {
     const UINT dpi = window_dpi(hwnd);
     return CreateFontW(-pixels(dip, dpi), 0, 0, 0, bold ? FW_SEMIBOLD : FW_NORMAL, FALSE, FALSE, FALSE,
                        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
                        theme::family(chinese));
-}
-
-RECT close_rect(HWND hwnd) {
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    const UINT dpi = window_dpi(hwnd);
-    const int size = pixels(kCloseDip, dpi);
-    const int pad = pixels(6, dpi);
-    return RECT{client.right - pad - size, pad, client.right - pad, pad + size};
-}
-
-bool in_rect(const RECT& r, int x, int y) {
-    return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-}
-
-void draw_badge(HDC dc, HWND hwnd, const std::wstring& text) {
-    const UINT dpi = window_dpi(hwnd);
-    RECT box{pixels(10, dpi), pixels(8, dpi), pixels(160, dpi), pixels(26, dpi)};
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, muted_color());
-    HFONT font = make_font(hwnd, 10, false, current_chinese);
-    HGDIOBJ old = SelectObject(dc, font);
-    DrawTextW(dc, text.c_str(), -1, &box, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, old);
-    DeleteObject(font);
-}
-
-void draw_close(HDC dc, HWND hwnd) {
-    const RECT r = close_rect(hwnd);
-    HBRUSH brush = CreateSolidBrush(close_bg());
-    HPEN pen = CreatePen(PS_SOLID, 1, close_fg());
-    HGDIOBJ old_b = SelectObject(dc, brush);
-    HGDIOBJ old_p = SelectObject(dc, pen);
-    Rectangle(dc, r.left, r.top, r.right, r.bottom);
-    SelectObject(dc, old_p);
-    SelectObject(dc, old_b);
-    DeleteObject(pen);
-    DeleteObject(brush);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, close_fg());
-    HFONT font = make_font(hwnd, 9, false, current_chinese);
-    HGDIOBJ old = SelectObject(dc, font);
-    DrawTextW(dc, L"x", 1, const_cast<RECT*>(&r), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    SelectObject(dc, old);
-    DeleteObject(font);
 }
 
 // A 21x21 cartoon face. Intentionally not a scan code: no finder squares.
@@ -158,7 +125,6 @@ void draw_joke_pattern(HDC dc, RECT box) {
 
 AdChrome& ads() {
     static AdChrome chrome;
-    g_ads = &chrome;
     return chrome;
 }
 
@@ -175,8 +141,8 @@ void AdChrome::register_classes(HINSTANCE inst) {
         wc.lpszClassName = name;
         RegisterClassExW(&wc);
     };
-    add(L"BurnDotJisuSplash", splash_proc);
-    add(L"BurnDotJisuPopup", popup_proc);
+    add(L"BurnDotJisuSplash", notice_proc);
+    add(L"BurnDotJisuPopup", notice_proc);
     add(L"BurnDotJisuMember", member_proc);
     classes_ready = true;
 }
@@ -204,21 +170,26 @@ std::int64_t AdChrome::now() const { return steady_ms(); }
 
 void AdChrome::start() {
     last_tick_ms = now();
+    scheduler.rng.state ^= static_cast<std::uint32_t>(last_tick_ms);
     scheduler.start(last_tick_ms, static_cast<int>(jisu::popup_catalog().size()));
     if (scheduler.splash_visible) open_splash();
 }
 
+burndot::PxRect AdChrome::notice_bounds(bool compact, const std::vector<burndot::PxRect>& occupied) const {
+    const UINT dpi_now = dpi();
+    RECT frame{0, 0, pixels(compact ? kNotificationW : kPopupW, dpi_now),
+                     pixels(compact ? kNotificationH : kPopupH, dpi_now)};
+    adjust_frame(frame, kNoticeStyle, kNoticeEx, dpi_now);
+    return jisu::place_ad_popup(ball_work(), ball_rect(), frame.right - frame.left, frame.bottom - frame.top,
+                                pixels(kGapDip, dpi_now), static_cast<int>(occupied.size()), occupied).outer;
+}
+
 void AdChrome::open_splash() {
     if (splash || !ball) return;
-    const UINT dpi_now = dpi();
-    RECT frame{0, 0, pixels(kSplashW, dpi_now), pixels(kSplashH, dpi_now)};
-    const DWORD style = WS_POPUP | WS_BORDER;
-    const DWORD ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-    adjust_frame(frame, style, ex, dpi_now);
-    const auto work = ball_work();
-    const auto placed = burndot::center_in_work(work, frame.right - frame.left, frame.bottom - frame.top);
-    splash = CreateWindowExW(ex, L"BurnDotJisuSplash", text("splashTitle").c_str(), style, placed.outer.x, placed.outer.y,
-                             placed.outer.w, placed.outer.h, ball, nullptr, instance, this);
+    const auto placed = notice_bounds(true, {});
+    Notice notice{*this, jisu::popup_catalog().front(), true, true};
+    splash = CreateWindowExW(kNoticeEx, L"BurnDotJisuSplash", text(notice.campaign.frames.front().title_id).c_str(),
+                             kNoticeStyle, placed.x, placed.y, placed.w, placed.h, ball, nullptr, instance, &notice);
     if (splash) ShowWindow(splash, SW_SHOWNOACTIVATE);
 }
 
@@ -230,58 +201,128 @@ void AdChrome::close_splash() {
 }
 
 
-std::vector<burndot::PxRect> popup_rects(const std::vector<ui::AdChrome::Popup>& popups, HWND skip = nullptr) {
+std::vector<burndot::PxRect> popup_rects(const std::vector<HWND>& popups) {
     std::vector<burndot::PxRect> rects;
     for (const auto& item : popups) {
-        if (!item.hwnd || item.hwnd == skip) continue;
+        if (!item) continue;
         RECT frame{};
-        if (!GetWindowRect(item.hwnd, &frame)) continue;
+        if (!GetWindowRect(item, &frame)) continue;
         rects.push_back({frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top});
     }
     return rects;
 }
 
-void AdChrome::open_popup(int catalog_index) {
+void AdChrome::open_popup(int catalog_index, bool preview) {
     if (!ball || popups.size() >= 2) return;
-    if (catalog_index < 0) catalog_index = 0;
-    const UINT dpi_now = dpi();
-    RECT frame{0, 0, pixels(kPopupW, dpi_now), pixels(kPopupH, dpi_now)};
-    const DWORD style = WS_POPUP | WS_BORDER;
-    const DWORD ex = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-    adjust_frame(frame, style, ex, dpi_now);
-    const int w = frame.right - frame.left;
-    const int h = frame.bottom - frame.top;
-    const auto placed = jisu::place_ad_popup(ball_work(), ball_rect(), w, h, pixels(kGapDip, dpi_now),
-                                            static_cast<int>(popups.size()), popup_rects(popups));
-    HWND hwnd = CreateWindowExW(ex, L"BurnDotJisuPopup", text(jisu::popup_catalog()[static_cast<std::size_t>(catalog_index)].title_id).c_str(),
-                                style, placed.outer.x, placed.outer.y, placed.outer.w, placed.outer.h, ball, nullptr,
-                                instance, this);
+    const auto& catalog = jisu::popup_catalog();
+    if (catalog_index < 0 || static_cast<std::size_t>(catalog_index) >= catalog.size()) return;
+    Notice notice{*this, catalog[static_cast<std::size_t>(catalog_index)], false, !preview};
+    if (!preview) notice.expires_at = now() + (scheduler.settings.intensity == jisu::Intensity::Mild ? 12000 : 36000);
+    const auto placed = notice_bounds(notice.compact, popup_rects(popups));
+    HWND hwnd = CreateWindowExW(kNoticeEx, L"BurnDotJisuPopup", text(notice.campaign.frames.front().title_id).c_str(),
+                                kNoticeStyle, placed.x, placed.y, placed.w, placed.h, ball, nullptr, instance, &notice);
     if (!hwnd) {
-        scheduler.on_popup_closed(now());
+        if (!preview) scheduler.on_popup_closed(now());
         return;
     }
-    popups.push_back(Popup{hwnd, catalog_index});
-    ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    popups.push_back(hwnd);
+    if (preview) {
+        ++scheduler.visible_popups;
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        engage_notice(hwnd);
+    } else {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
 }
 
 void AdChrome::close_popup(HWND hwnd, bool from_user) {
-    auto it = std::find_if(popups.begin(), popups.end(), [&](const Popup& item) { return item.hwnd == hwnd; });
+    auto it = std::find(popups.begin(), popups.end(), hwnd);
     if (it == popups.end()) return;
     popups.erase(it);
+    if (from_user && hwnd != engaged_notice) scheduler.on_popup_closed(now());
+    else if (scheduler.visible_popups > 0) --scheduler.visible_popups;
     DestroyWindow(hwnd);
-    if (from_user) scheduler.on_popup_closed(now());
+    if (!popups.empty()) reclamp();
+}
+
+void AdChrome::preview_campaign(int index) {
+    if (!active() || arcade) return;
+    dismiss_notices();
+    open_popup(index, true);
+}
+
+void AdChrome::engage_notice(HWND hwnd) {
+    if (engaged_notice == hwnd) return;
+    auto* notice = reinterpret_cast<Notice*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!notice) return;
+    notice->compact = false;
+    notice->expires_at = 0;
+    engaged_notice = hwnd;
+    if (scheduler.splash_visible) scheduler.on_splash_closed(now());
+    if (splash != hwnd) close_splash();
+    const auto visible = popups;
+    for (HWND other : visible)
+        if (other != hwnd) close_popup(other, false);
+    scheduler.pending_followup_ms = 0;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+    reclamp();
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    SetForegroundWindow(hwnd);
+    SetFocus(GetDlgItem(hwnd, kPrimaryAction));
+}
+
+void AdChrome::dismiss_notices() {
+    if (scheduler.splash_visible) scheduler.on_splash_closed(now());
+    close_splash();
+    while (!popups.empty()) close_popup(popups.back(), false);
+    scheduler.visible_popups = 0;
+    scheduler.pending_followup_ms = 0;
 }
 
 void AdChrome::close_all_ads() {
-    close_splash();
-    auto list = popups;
-    popups.clear();
-    for (const auto& item : list) {
-        if (item.hwnd) DestroyWindow(item.hwnd);
-    }
+    dismiss_notices();
+    if (arcade) DestroyWindow(arcade);
+    if (membership) DestroyWindow(membership);
 }
 
-void AdChrome::tick() {
+void AdChrome::show_arcade(bool parcels_first) {
+    if (!active()) return;
+    if (arcade) {
+        ShowWindow(arcade, SW_RESTORE);
+        SetForegroundWindow(arcade);
+        return;
+    }
+    arcade = open_arcade(ball, instance, scheduler.rng, [] {
+        auto& host = ads();
+        host.disable_now(host.folder);
+    }, [] {
+        auto& host = ads();
+        host.arcade = nullptr;
+        if (host.active()) host.scheduler.schedule_next(host.now());
+    }, parcels_first);
+    if (arcade) dismiss_notices();
+}
+
+bool AdChrome::route_ad_message(MSG& message) const {
+    HWND window = arcade ? arcade : engaged_notice;
+    if (!window || (message.hwnd != window && !IsChild(window, message.hwnd))) return false;
+    if (engaged_notice && message.message == WM_KEYDOWN) {
+        if (message.wParam == VK_ESCAPE) {
+            SendMessageW(window, WM_CLOSE, 0, 0);
+            return true;
+        }
+        if (message.wParam == VK_RETURN) {
+            HWND control = GetFocus();
+            if (IsChild(window, control)) {
+                SendMessageW(control, BM_CLICK, 0, 0);
+                return true;
+            }
+        }
+    }
+    return IsDialogMessageW(window, &message) != FALSE;
+}
+
+void AdChrome::tick(bool hold_panel_campaign) {
     const std::int64_t current = now();
     const int dt = last_tick_ms ? static_cast<int>(current - last_tick_ms) : 0;
     last_tick_ms = current;
@@ -292,9 +333,33 @@ void AdChrome::tick() {
             InvalidateRect(panel, nullptr, FALSE);
         }
     }
-    if (active() && panel && IsWindowVisible(panel)) {
-        ticker_tick(ticker, 800, 300, dt, !theme::client_animation(), static_cast<int>(jisu::ticker_ids().size()),
-                    current);
+    const bool panel_visible = active() && panel && IsWindowVisible(panel);
+    if (!panel_visible || hold_panel_campaign || arcade || engaged_notice) {
+        next_panel_rotation = 0;
+    } else {
+        const auto intensity = scheduler.settings.intensity;
+        const int interval = intensity == jisu::Intensity::Mild ? 20000 : intensity == jisu::Intensity::Bundleware ? 6000 : 10000;
+        if (!next_panel_rotation) next_panel_rotation = current + interval;
+        if (current >= next_panel_rotation) {
+            panel_campaign = (panel_campaign + 1) % static_cast<int>(jisu::popup_catalog().size());
+            next_panel_rotation = current + interval;
+        }
+    }
+    if (panel_visible) {
+        ticker_tick(ticker, headline_width, std::max(1, ticker_rect.w - kTickerBadgeDip), dt,
+                    !theme::client_animation(), static_cast<int>(jisu::ticker_ids().size()), current);
+    }
+    if (arcade || engaged_notice) return;
+    for (std::size_t index = popups.size(); index > 0; --index) {
+        HWND hwnd = popups[index - 1];
+        auto* notice = reinterpret_cast<Notice*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!notice || !notice->expires_at || current < notice->expires_at) continue;
+        RECT frame{};
+        POINT cursor{};
+        if (GetCursorPos(&cursor) && GetWindowRect(hwnd, &frame) && PtInRect(&frame, cursor))
+            notice->expires_at = current + 1500;
+        else
+            close_popup(hwnd, false);
     }
     if (splash) InvalidateRect(splash, nullptr, FALSE);
     const int count = static_cast<int>(jisu::popup_catalog().size());
@@ -307,6 +372,7 @@ void AdChrome::disable_now(const std::filesystem::path& data_dir) {
     scheduler.disable_now();
     close_all_ads();
     persist(data_dir);
+    if (on_ads_changed) on_ads_changed();
 }
 
 void AdChrome::apply_settings(const jisu::Settings& settings, const std::filesystem::path& data_dir) {
@@ -315,6 +381,7 @@ void AdChrome::apply_settings(const jisu::Settings& settings, const std::filesys
     if (!active()) close_all_ads();
     else if (!was && scheduler.splash_visible && !splash) open_splash();
     persist(data_dir);
+    if (on_ads_changed) on_ads_changed();
 }
 
 bool AdChrome::handle_escape() {
@@ -329,42 +396,18 @@ bool AdChrome::handle_escape() {
         return true;
     }
     if (!popups.empty()) {
-        close_popup(popups.back().hwnd, true);
+        close_popup(popups.back(), true);
         return true;
     }
     return false;
 }
 
-void AdChrome::add_panel_extras(burndot::PanelLayout& layout) {
+void AdChrome::add_panel_extras(burndot::PanelLayout& layout, bool show_footer) {
     ticker_rect = {};
-    if (!active()) return;
-    const int pad = 16;
-    const int left = pad;
-    const int inner = layout.width - pad * 2;
-    int y = layout.height - pad;
-    const int btn_w = (inner - 8) / 2;
-    auto caption = [&](jisu::GagKind kind, const char* idle_id) {
-        if (gag.running && gag.kind == kind) {
-            std::wstring text = this->text("gagWorking");
-            const auto at = text.find(L"{n}");
-            if (at != std::wstring::npos) text.replace(at, 3, std::to_wstring(gag.progress));
-            return text;
-        }
-        if (gag.done && gag.kind == kind) {
-            const auto& ids = kind == jisu::GagKind::Clean ? jisu::clean_result_ids() : jisu::boost_result_ids();
-            const int index = std::clamp(gag.result_index, 0, static_cast<int>(ids.size()) - 1);
-            return this->text(ids[static_cast<std::size_t>(index)]);
-        }
-        return this->text(idle_id);
-    };
-    // Buttons are added by the host as captioned extras after this call.
-    (void)caption;
-    (void)btn_w;
-    (void)left;
-    y += jisu::kButtonBandDip;
-    ticker_rect = {left, y, inner, 18};
-    y += jisu::kTickerBandDip;
-    layout.height = y + pad;
+    if (!show_footer) return;
+    constexpr int pad = 16;
+    ticker_rect = {pad, layout.height - pad + jisu::kButtonBandDip, layout.width - 2 * pad, 18};
+    layout.height += jisu::kAdBandDip;
 }
 
 void AdChrome::paint_ticker(ID2D1RenderTarget& rt, IDWriteTextFormat* font) {
@@ -373,16 +416,30 @@ void AdChrome::paint_ticker(ID2D1RenderTarget& rt, IDWriteTextFormat* font) {
     const float y = static_cast<float>(ticker_rect.y + theme::shadow);
     const float w = static_cast<float>(ticker_rect.w);
     const float h = static_cast<float>(ticker_rect.h);
-    const auto ids = jisu::ticker_ids();
+    const auto& ids = jisu::ticker_ids();
     if (ids.empty()) return;
     const int index = std::clamp(ticker.headline_index, 0, static_cast<int>(ids.size()) - 1);
     const std::wstring line = text(ids[static_cast<std::size_t>(index)]);
+    if (measured_headline != index && dwrite) {
+        IDWriteTextLayout* layout = nullptr;
+        if (SUCCEEDED(dwrite->CreateTextLayout(line.c_str(), static_cast<UINT32>(line.size()), font, 4096.f, h, &layout))) {
+            DWRITE_TEXT_METRICS metrics{};
+            if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                headline_width = static_cast<int>(std::ceil(metrics.width));
+                measured_headline = index;
+            }
+            layout->Release();
+        }
+    }
     ID2D1SolidColorBrush* brush = nullptr;
     if (FAILED(rt.CreateSolidColorBrush(D2D1::ColorF(theme::adapt(theme::muted)), &brush))) return;
-    D2D1_RECT_F clip{x, y, x + w, y + h};
+    const std::wstring badge = text("adBadge");
+    const D2D1_RECT_F badge_box{x, y, x + kTickerBadgeDip, y + h};
+    rt.DrawText(badge.c_str(), static_cast<UINT32>(badge.size()), font, badge_box, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    D2D1_RECT_F clip{badge_box.right, y, x + w, y + h};
     rt.PushAxisAlignedClip(clip, D2D1_ANTIALIAS_MODE_ALIASED);
     const float offset = theme::client_animation() ? static_cast<float>(ticker.pixel_offset) : 0.f;
-    D2D1_RECT_F box{x - offset, y, x - offset + w * 4.f, y + h};
+    D2D1_RECT_F box{clip.left - offset, y, clip.left - offset + std::max(w, static_cast<float>(headline_width + 2)), y + h};
     rt.DrawText(line.c_str(), static_cast<UINT32>(line.size()), font, box, brush);
     rt.PopAxisAlignedClip();
     brush->Release();
@@ -442,33 +499,23 @@ void AdChrome::show_membership(HWND owner) {
 }
 
 void AdChrome::reclamp() {
-    if (splash) {
+    std::vector<burndot::PxRect> occupied;
+    const auto place = [&](HWND hwnd) {
+        auto* notice = reinterpret_cast<Notice*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (!notice) return;
+        const auto p = notice_bounds(notice->compact, occupied);
+        occupied.push_back(p);
         RECT frame{};
-        GetWindowRect(splash, &frame);
-        const auto placed = burndot::center_in_work(ball_work(), frame.right - frame.left, frame.bottom - frame.top);
-        SetWindowPos(splash, HWND_TOPMOST, placed.outer.x, placed.outer.y, placed.outer.w, placed.outer.h,
-                     SWP_NOACTIVATE);
-    }
-    const UINT dpi_now = dpi();
-    int slot = 0;
-    for (const auto& item : popups) {
-        if (!item.hwnd) continue;
-        RECT frame{};
-        GetWindowRect(item.hwnd, &frame);
-        const auto placed =
-            jisu::place_ad_popup(ball_work(), ball_rect(), frame.right - frame.left, frame.bottom - frame.top,
-                                 pixels(kGapDip, dpi_now), slot++, popup_rects(popups, item.hwnd));
-        SetWindowPos(item.hwnd, HWND_TOPMOST, placed.outer.x, placed.outer.y, placed.outer.w, placed.outer.h,
-                     SWP_NOACTIVATE);
-    }
+        if (GetWindowRect(hwnd, &frame) && frame.left == p.x && frame.top == p.y &&
+            frame.right - frame.left == p.w && frame.bottom - frame.top == p.h) return;
+        SetWindowPos(hwnd, nullptr, p.x, p.y, p.w, p.h, SWP_NOACTIVATE | SWP_NOZORDER);
+    };
+    if (splash) place(splash);
+    for (HWND hwnd : popups) place(hwnd);
 }
 
 void AdChrome::shutdown() {
     close_all_ads();
-    if (membership) {
-        DestroyWindow(membership);
-        membership = nullptr;
-    }
 }
 
 UINT AdChrome::dpi() const { return ball ? window_dpi(ball) : 96; }
@@ -494,141 +541,97 @@ std::wstring AdChrome::text(const char* id) const {
     return widen(value);
 }
 
-void AdChrome::paint_notice(HWND hwnd, bool is_splash, int catalog_index, int remaining_s) {
-    current_chinese = language == "zh";
-    PAINTSTRUCT paint{};
-    HDC dc = BeginPaint(hwnd, &paint);
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    HBRUSH bg = CreateSolidBrush(bg_color());
-    FillRect(dc, &client, bg);
-    DeleteObject(bg);
-    draw_badge(dc, hwnd, text("adBadge"));
-    draw_close(dc, hwnd);
-    const UINT dpi_now = window_dpi(hwnd);
-    RECT title{pixels(12, dpi_now), pixels(30, dpi_now), client.right - pixels(16, dpi_now), pixels(70, dpi_now)};
-    RECT body{pixels(12, dpi_now), pixels(72, dpi_now), client.right - pixels(16, dpi_now),
-              client.bottom - pixels(is_splash ? 48 : 28, dpi_now)};
-    std::wstring heading;
-    std::wstring copy;
-    if (is_splash) {
-        heading = text("splashTitle");
-        copy = text("splashBody");
-    } else {
-        const auto& item = jisu::popup_catalog()[static_cast<std::size_t>(
-            std::clamp(catalog_index, 0, static_cast<int>(jisu::popup_catalog().size()) - 1))];
-        heading = text(item.title_id);
-        copy = text(item.body_id);
-    }
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, ink_color());
-    HFONT title_font = make_font(hwnd, 15, true, current_chinese);
-    HGDIOBJ old = SelectObject(dc, title_font);
-    DrawTextW(dc, heading.c_str(), -1, &title, DT_LEFT | DT_WORDBREAK);
-    SelectObject(dc, old);
-    DeleteObject(title_font);
-    HFONT body_font = make_font(hwnd, 12, false, current_chinese);
-    old = SelectObject(dc, body_font);
-    DrawTextW(dc, copy.c_str(), -1, &body, DT_LEFT | DT_WORDBREAK);
-    if (is_splash) {
-        RECT count{pixels(12, dpi_now), client.bottom - pixels(36, dpi_now), client.right - pixels(12, dpi_now),
-                   client.bottom - pixels(8, dpi_now)};
-        std::wstring number = std::to_wstring(std::max(remaining_s, 0));
-        number += L"  ";
-        number += text("adEscHint");
-        SetTextColor(dc, accent_color());
-        DrawTextW(dc, number.c_str(), -1, &count, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    } else {
-        RECT hint{pixels(12, dpi_now), client.bottom - pixels(24, dpi_now), client.right - pixels(12, dpi_now),
-                  client.bottom - pixels(6, dpi_now)};
-        SetTextColor(dc, muted_color());
-        DrawTextW(dc, text("adEscHint").c_str(), -1, &hint, DT_LEFT | DT_SINGLELINE);
-    }
-    SelectObject(dc, old);
-    DeleteObject(body_font);
-    EndPaint(hwnd, &paint);
-}
-
-LRESULT CALLBACK AdChrome::splash_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+LRESULT CALLBACK AdChrome::notice_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_NCCREATE) {
-        auto* self = static_cast<AdChrome*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        const auto* initial = static_cast<const Notice*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
+        auto* notice = new (std::nothrow) Notice(*initial);
+        if (!notice) return FALSE;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(notice));
     }
-    auto* self = reinterpret_cast<AdChrome*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (!self) return DefWindowProcW(hwnd, message, wparam, lparam);
+    auto* notice = reinterpret_cast<Notice*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!notice) return DefWindowProcW(hwnd, message, wparam, lparam);
+    auto& host = notice->host;
+    const auto& campaign = notice->campaign;
+    const auto& card = campaign.frames[notice->frame];
     switch (message) {
-        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_CREATE: {
+            const auto add = [&](int id, const char* label) {
+                return CreateWindowW(L"BUTTON", host.text(label).c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                     0, 0, 0, 0, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                     host.instance, nullptr);
+            };
+            if (!add(kPrimaryAction, card.action_id) || !add(kDisableAds, "disableAdsNow")) return -1;
+            return 0;
+        }
+        case WM_SIZE:
+            layout_creative_actions(hwnd, kPrimaryAction, kDisableAds);
+            return 0;
+        case WM_DRAWITEM:
+            paint_creative_action(*reinterpret_cast<DRAWITEMSTRUCT*>(lparam), campaign.style, wparam == kPrimaryAction, notice->compact);
+            return TRUE;
         case WM_PAINT: {
-            int remain = 0;
-            if (self->scheduler.splash_deadline_ms > self->now()) {
-                remain = static_cast<int>((self->scheduler.splash_deadline_ms - self->now() + 999) / 1000);
-            }
-            self->paint_notice(hwnd, true, 0, remain);
+            const int remaining = notice->splash && host.scheduler.splash_visible
+                ? static_cast<int>(std::max<std::int64_t>(0, host.scheduler.splash_deadline_ms - host.now() + 999) / 1000)
+                : -1;
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(hwnd, &ps);
+            if (notice->compact)
+                paint_activity_notification(dc, hwnd, campaign.style, host.text(card.title_id), host.text(card.body_id), remaining);
+            else
+                paint_creative(dc, hwnd, campaign.style, host.text(card.title_id), host.text(card.body_id),
+                               remaining, static_cast<int>(notice->frame) - 1);
+            EndPaint(hwnd, &ps);
             return 0;
         }
-        case WM_LBUTTONUP: {
-            const int x = GET_X_LPARAM(lparam);
-            const int y = GET_Y_LPARAM(lparam);
-            if (in_rect(close_rect(hwnd), x, y)) {
-                self->scheduler.on_splash_closed(self->now());
-                self->close_splash();
+        case WM_COMMAND:
+            if (HIWORD(wparam) != BN_CLICKED) break;
+            if (LOWORD(wparam) == kDisableAds) {
+                host.disable_now(host.folder);
+                return 0;
             }
-            return 0;
-        }
-        case WM_KEYDOWN:
-            if (wparam == VK_ESCAPE) {
-                self->scheduler.on_splash_closed(self->now());
-                self->close_splash();
+            if (LOWORD(wparam) == kPrimaryAction) {
+                if (notice->frame + 1 < campaign.frames.size()) {
+                    host.engage_notice(hwnd);
+                    const auto& next = campaign.frames[++notice->frame];
+                    SetWindowTextW(hwnd, host.text(next.title_id).c_str());
+                    SetWindowTextW(GetDlgItem(hwnd, kPrimaryAction), host.text(next.action_id).c_str());
+                    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                } else if (campaign.style == jisu::CreativeStyle::Drama) {
+                    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                } else {
+                    host.show_arcade(campaign.style == jisu::CreativeStyle::BlindBox);
+                }
                 return 0;
             }
             break;
-        case WM_CLOSE:
-            self->scheduler.on_splash_closed(self->now());
-            self->close_splash();
-            return 0;
-        case WM_DPICHANGED:
-            suggested_rect(hwnd, lparam);
-            InvalidateRect(hwnd, nullptr, TRUE);
-            return 0;
-    }
-    return DefWindowProcW(hwnd, message, wparam, lparam);
-}
-
-LRESULT CALLBACK AdChrome::popup_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == WM_NCCREATE) {
-        auto* self = static_cast<AdChrome*>(reinterpret_cast<CREATESTRUCTW*>(lparam)->lpCreateParams);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
-    }
-    auto* self = reinterpret_cast<AdChrome*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (!self) return DefWindowProcW(hwnd, message, wparam, lparam);
-    auto index_of = [&] {
-        for (const auto& item : self->popups) {
-            if (item.hwnd == hwnd) return item.catalog_index;
-        }
-        return 0;
-    };
-    switch (message) {
-        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
-        case WM_PAINT:
-            self->paint_notice(hwnd, false, index_of(), 0);
-            return 0;
+        case WM_MOUSEACTIVATE: return host.engaged_notice == hwnd ? MA_ACTIVATE : MA_NOACTIVATE;
         case WM_LBUTTONUP: {
-            self->close_popup(hwnd, true);
+            POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            RECT close = creative_close_rect(hwnd);
+            if (PtInRect(&close, pt)) SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            else if (notice->compact) host.engage_notice(hwnd);
             return 0;
         }
-        case WM_KEYDOWN:
-            if (wparam == VK_ESCAPE) {
-                self->close_popup(hwnd, true);
-                return 0;
-            }
-            break;
         case WM_CLOSE:
-            self->close_popup(hwnd, true);
+            if (notice->splash) {
+                host.scheduler.on_splash_closed(host.now());
+                host.close_splash();
+            } else {
+                host.close_popup(hwnd, true);
+            }
             return 0;
         case WM_DPICHANGED:
             suggested_rect(hwnd, lparam);
-            InvalidateRect(hwnd, nullptr, TRUE);
+            RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
             return 0;
+        case WM_NCDESTROY:
+            if (host.engaged_notice == hwnd) {
+                host.engaged_notice = nullptr;
+                if (host.active()) host.scheduler.schedule_next(host.now());
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            delete notice;
+            break;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
@@ -680,11 +683,7 @@ LRESULT CALLBACK AdChrome::member_proc(HWND hwnd, UINT message, WPARAM wparam, L
         case WM_COMMAND:
             if (HIWORD(wparam) == BN_CLICKED && LOWORD(wparam) == 1) {
                 self->scheduler.settings.intensity = jisu::Intensity::Off;
-                self->scheduler.disable_now();
-                self->close_all_ads();
-                self->persist(self->folder);
-                if (self->on_ads_changed) self->on_ads_changed();
-                DestroyWindow(hwnd);
+                self->disable_now(self->folder);
                 return 0;
             }
             if (HIWORD(wparam) == BN_CLICKED && LOWORD(wparam) == 2) {

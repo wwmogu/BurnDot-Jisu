@@ -5,6 +5,7 @@
 #include "burndot/zones.hpp"
 #include "burndot/burndot.hpp"
 
+#include <algorithm>
 #include <string>
 
 TEST(clamp_keeps_a_dialog_inside_the_work_area) {
@@ -258,6 +259,76 @@ TEST(the_panel_layout_fits_and_does_not_overlap) {
             if (avail < 500) CHECK(layout.compact != burndot::CompactLevel::Full);
         }
     }
+}
+
+TEST(panel_banner_reserves_the_requested_height_above_the_range_controls) {
+    using burndot::CompactLevel;
+    using burndot::PanelHit;
+    struct Case {
+        int available, requested, visible;
+        CompactLevel level;
+    };
+    const Case cases[] = {
+        {800, 0, 0, CompactLevel::Full},
+        {800, 56, 56, CompactLevel::Full},
+        {800, 92, 92, CompactLevel::Full},
+        {620, 92, 92, CompactLevel::NoChart},
+        {560, 92, 52, CompactLevel::ShortRows},
+    };
+    burndot::PanelModel model;
+    model.rows.resize(burndot::kSourceCount);
+    for (const auto& c : cases) {
+        const auto layout = burndot::layout_panel(model, -1, c.available, c.requested);
+        CHECK(layout.compact == c.level);
+        const auto& banner = layout.header_banner;
+        CHECK_EQ(banner.h, c.visible);
+        if (c.visible > 0) {
+            CHECK_EQ(banner.x, 16);
+            CHECK_EQ(banner.y, 64);
+            CHECK_EQ(banner.w, 368);
+            for (const auto& box : layout.focus) CHECK(!banner.overlaps(box.rect));
+        }
+        const auto today = std::find_if(layout.focus.begin(), layout.focus.end(), [](const auto& box) {
+            return box.id == static_cast<int>(PanelHit::RangeToday);
+        });
+        CHECK(today != layout.focus.end());
+        CHECK_EQ(today->rect.y, c.visible > 0 ? banner.bottom() + 8 : 64);
+    }
+}
+
+TEST(scrollable_source_rows_leave_the_banner_notices_and_footer_in_fixed_positions) {
+    using burndot::PanelHit;
+    burndot::PanelModel model;
+    model.rows.resize(burndot::kSourceCount);
+    model.notices.resize(2);
+    const auto layout = burndot::layout_panel(model, 0, 420, 92);
+    const auto& viewport = layout.row_viewport;
+    CHECK(layout.scroll_rows);
+    CHECK_EQ(layout.header_banner.h, 52);
+    CHECK_EQ(viewport.x, 16);
+    CHECK_EQ(viewport.y, 260);
+    CHECK_EQ(viewport.w, 368);
+    CHECK_EQ(viewport.h, 48);
+    CHECK(!viewport.overlaps(layout.header_banner));
+    CHECK_EQ(layout.rows.front().y, 0);
+    CHECK_EQ(layout.rows.front().h, 100);
+    CHECK_EQ(layout.row_content_height, 244);
+    const auto& last = layout.rows.back();
+    const int max_scroll = layout.row_content_height - viewport.h;
+    CHECK_EQ(viewport.y + last.bottom() - max_scroll, viewport.bottom());
+
+    const int notice = static_cast<int>(PanelHit::NoticeBase);
+    const int details = static_cast<int>(PanelHit::Details);
+    int footer_controls = 0;
+    for (const auto& box : layout.focus) {
+        CHECK(box.rect.inside(layout.width, layout.height));
+        CHECK(!viewport.overlaps(box.rect));
+        if (box.id == notice || box.id == notice + 1 || box.id == details) {
+            ++footer_controls;
+            CHECK(box.rect.y >= viewport.bottom() + 8);
+        }
+    }
+    CHECK_EQ(footer_controls, 3);
 }
 
 TEST(pick_monitor_uses_the_saved_point_and_filter_zones_prefers_prefixes) {

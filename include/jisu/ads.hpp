@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -48,6 +50,8 @@ struct Settings {
 
 struct Timing {
     int splash_ms = 0;
+    int first_min_ms = 0;
+    int first_max_ms = 0;
     int min_interval_ms = 0;
     int max_interval_ms = 0;
     int max_visible = 0;
@@ -63,14 +67,16 @@ inline Timing timing_for(const Settings& settings) {
     timing.splash_ms = 5000;
     switch (settings.intensity) {
         case Intensity::Mild:
-            timing.min_interval_ms = 90000;
-            timing.max_interval_ms = 180000;
+            timing.first_min_ms = timing.min_interval_ms = 90000;
+            timing.first_max_ms = timing.max_interval_ms = 180000;
             timing.max_visible = 1;
             timing.cooldown_ms = 15000;
             break;
         case Intensity::Annoying:
-            timing.min_interval_ms = 40000;
-            timing.max_interval_ms = 120000;
+            timing.first_min_ms = 6000;
+            timing.first_max_ms = 10000;
+            timing.min_interval_ms = 22000;
+            timing.max_interval_ms = 45000;
             timing.max_visible = 2;
             timing.cooldown_ms = 8000;
             timing.followup_delay_min_ms = 2000;
@@ -78,8 +84,10 @@ inline Timing timing_for(const Settings& settings) {
             timing.followup_chance_pct = 40;
             break;
         case Intensity::Bundleware:
-            timing.min_interval_ms = 20000;
-            timing.max_interval_ms = 50000;
+            timing.first_min_ms = 3000;
+            timing.first_max_ms = 6000;
+            timing.min_interval_ms = 12000;
+            timing.max_interval_ms = 25000;
             timing.max_visible = 2;
             timing.cooldown_ms = 5000;
             timing.followup_delay_min_ms = 1000;
@@ -117,79 +125,57 @@ inline bool rects_overlap(burndot::PxRect a, burndot::PxRect b) {
     return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
-inline bool overlaps_any(burndot::PxRect a, const std::vector<burndot::PxRect>& rects, int gap) {
-    for (const auto& b : rects) {
-        const burndot::PxRect padded{b.x - gap, b.y - gap, b.w + 2 * gap, b.h + 2 * gap};
-        if (rects_overlap(a, padded)) return true;
-    }
-    return false;
-}
-
-// Place a popup near the ball, inside the work area, never covering the ball
-// (plus `gap` padding) and never fully overlapping `occupied` popups when
-// space allows. `slot` rotates the preferred side so two popups differ.
+// Each visible window is an obstacle. The host supplies the windows already placed
+// in stack order; the lowest unoccupied spot in the right column is used first.
 inline burndot::Placement place_ad_popup(burndot::WorkArea work, burndot::PxRect ball, int w, int h, int gap,
-                                         int slot, const std::vector<burndot::PxRect>& occupied = {}) {
-    if (gap < 0) gap = 0;
-    const int cand[4][2] = {
-        {ball.x + ball.w + gap, ball.y},
-        {ball.x - gap - w, ball.y},
-        {ball.x, ball.y + ball.h + gap},
-        {ball.x, ball.y - gap - h},
-    };
-    const burndot::PxRect blocked{ball.x - gap, ball.y - gap, ball.w + 2 * gap, ball.h + 2 * gap};
-    auto usable = [&](const burndot::Placement& placed) {
-        return !rects_overlap(placed.outer, blocked) && !overlaps_any(placed.outer, occupied, gap);
-    };
-    burndot::Placement first = burndot::clamp_outer(work, cand[0][0], cand[0][1], w, h);
-    bool have = false;
-    for (int i = 0; i < 4; ++i) {
-        const int k = ((slot % 4) + 4 + i) % 4;
-        auto placed = burndot::clamp_outer(work, cand[k][0], cand[k][1], w, h);
-        if (!have) {
-            first = placed;
-            have = true;
+                                         int /*slot*/, const std::vector<burndot::PxRect>& occupied = {}) {
+    gap = std::max(0, gap);
+    const auto preferred = burndot::clamp_outer(work, work.right - w - gap, work.bottom - h - gap, w, h);
+    std::vector<burndot::PxRect> obstacles = occupied;
+    if (ball.w > 0 && ball.h > 0) obstacles.push_back(ball);
+
+    auto best = preferred;
+    std::int64_t best_area = 0;
+    int best_dx = 0, best_dy = 0;
+    for (int clearance : {gap, 0}) {
+        std::vector<burndot::WorkArea> regions{work};
+        for (const auto& obstacle : obstacles) {
+            if (obstacle.w <= 0 || obstacle.h <= 0) continue;
+            const int left = obstacle.x - clearance, right = obstacle.x + obstacle.w + clearance;
+            const int top = obstacle.y - clearance, bottom = obstacle.y + obstacle.h + clearance;
+            std::vector<burndot::WorkArea> next;
+            for (const auto& area : regions) {
+                if (left >= area.right || right <= area.left || top >= area.bottom || bottom <= area.top) {
+                    next.push_back(area);
+                    continue;
+                }
+                // Keep every uninterrupted strip. Strips may overlap in their corners.
+                if (left > area.left) next.push_back({area.left, area.top, left, area.bottom});
+                if (right < area.right) next.push_back({right, area.top, area.right, area.bottom});
+                if (top > area.top) next.push_back({area.left, area.top, area.right, top});
+                if (bottom < area.bottom) next.push_back({area.left, bottom, area.right, area.bottom});
+            }
+            regions.swap(next);
         }
-        if (usable(placed)) return placed;
-    }
-    const int step = std::max(h + gap, 24);
-    const int shifts[] = {step, -step, 2 * step, -2 * step, step / 2, -step / 2};
-    for (int shift : shifts) {
-        for (int i = 0; i < 4; ++i) {
-            const int k = ((slot % 4) + 4 + i) % 4;
-            const int x = cand[k][0] + (k >= 2 ? shift : 0);
-            const int y = cand[k][1] + (k < 2 ? shift : 0);
-            auto placed = burndot::clamp_outer(work, x, y, w, h);
-            if (usable(placed)) return placed;
+
+        for (const auto& area : regions) {
+            const auto placed = burndot::clamp_outer(area, preferred.outer.x, preferred.outer.y, w, h);
+            const auto& rect = placed.outer;
+            const auto size = static_cast<std::int64_t>(rect.w) * rect.h;
+            const int dx = std::abs(rect.x + rect.w - preferred.outer.x - preferred.outer.w);
+            const int dy = std::abs(rect.y + rect.h - preferred.outer.y - preferred.outer.h);
+            if (size > best_area || (size == best_area && (dx < best_dx || (dx == best_dx && dy < best_dy)))) {
+                best = placed;
+                best_area = size;
+                best_dx = dx;
+                best_dy = dy;
+            }
         }
+        // Only give up the gap if a full-size card otherwise cannot fit.
+        if (best_area == static_cast<std::int64_t>(preferred.outer.w) * preferred.outer.h) break;
+        if (clearance == 0) break;
     }
-    for (const auto& other : occupied) {
-        const int cascade[4][2] = {{other.x + 32, other.y + 32},
-                                   {other.x - 32, other.y + 32},
-                                   {other.x + 32, other.y - 32},
-                                   {other.x - 32, other.y - 32}};
-        for (const auto& at : cascade) {
-            auto placed = burndot::clamp_outer(work, at[0], at[1], w, h);
-            if (usable(placed)) return placed;
-        }
-    }
-    const int corners[4][2] = {{work.left, work.top},
-                               {work.right - w, work.top},
-                               {work.left, work.bottom - h},
-                               {work.right - w, work.bottom - h}};
-    for (const auto& at : corners) {
-        auto placed = burndot::clamp_outer(work, at[0], at[1], w, h);
-        if (usable(placed)) return placed;
-    }
-    const int cx = ball.x + ball.w / 2;
-    const int cy = ball.y + ball.h / 2;
-    const int mid_x = work.left + work.width() / 2;
-    const int mid_y = work.top + work.height() / 2;
-    const int x = cx < mid_x ? work.right - w : work.left;
-    const int y = cy < mid_y ? work.bottom - h : work.top;
-    auto fallback = burndot::clamp_outer(work, x, y, w, h);
-    if (usable(fallback)) return fallback;
-    return first;
+    return best;
 }
 
 enum class Action { None, OpenSplash, CloseSplash, OpenPopup };
@@ -230,13 +216,15 @@ struct Scheduler {
         return index;
     }
 
-    void schedule_next(std::int64_t now_ms) {
+    void schedule_next(std::int64_t now_ms, bool first = false) {
         const Timing t = timing();
         if (t.max_interval_ms <= 0) {
             next_periodic_ms = 0;
             return;
         }
-        next_periodic_ms = now_ms + rng.between(t.min_interval_ms, t.max_interval_ms);
+        const int delay = first ? rng.between(t.first_min_ms, t.first_max_ms)
+                                : rng.between(t.min_interval_ms, t.max_interval_ms);
+        next_periodic_ms = now_ms + delay;
     }
 
     void start(std::int64_t now_ms, int catalog_count) {
@@ -252,7 +240,7 @@ struct Scheduler {
         const Timing t = timing();
         splash_visible = t.splash_ms > 0;
         if (splash_visible) splash_deadline_ms = now_ms + t.splash_ms;
-        schedule_next(now_ms + t.splash_ms);
+        else schedule_next(now_ms, true);
     }
 
     Event poll(std::int64_t now_ms, int catalog_count) {
@@ -269,8 +257,7 @@ struct Scheduler {
             return {};
         }
         if (splash_visible && now_ms >= splash_deadline_ms) {
-            splash_visible = false;
-            splash_deadline_ms = 0;
+            on_splash_closed(now_ms);
             Event event;
             event.action = Action::CloseSplash;
             return event;
@@ -301,9 +288,10 @@ struct Scheduler {
 
     // User or auto-close of the splash. Does not start a follow-up popup.
     void on_splash_closed(std::int64_t now_ms) {
+        if (!splash_visible) return;
         splash_visible = false;
         splash_deadline_ms = 0;
-        last_close_ms = now_ms;
+        schedule_next(now_ms, true);
     }
 
     // Closing a popup may schedule a follow-up after a short delay.
@@ -334,7 +322,7 @@ struct Scheduler {
             return;
         }
         if (!was) start(now_ms, catalog_count);
-        else if (next_periodic_ms == 0) schedule_next(now_ms);
+        else if (!splash_visible && next_periodic_ms == 0) schedule_next(now_ms);
     }
 };
 
@@ -406,16 +394,24 @@ inline void ticker_tick(TickerState& state, int text_width, int view_width, int 
     }
 }
 
-struct Copy {
+enum class CreativeStyle { Takeout, Drama, BlindBox, Coupon };
+
+struct AdFrame {
     const char* title_id;
     const char* body_id;
+    const char* action_id;
+};
+
+struct Campaign {
+    CreativeStyle style;
+    std::span<const AdFrame> frames;
 };
 
 // Hard-coded parody copy. This edition of the program always shows Chinese;
 // English remains in the table so tests can check both languages.
 const char* tr(std::string_view language, std::string_view id);
 bool has_string(std::string_view id);
-const std::vector<Copy>& popup_catalog();
+const std::vector<Campaign>& popup_catalog();
 const std::vector<const char*>& ticker_ids();
 const std::vector<const char*>& clean_result_ids();
 const std::vector<const char*>& boost_result_ids();

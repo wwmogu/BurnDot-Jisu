@@ -1,1 +1,4 @@
 1 24 "@BURNDOT_MANIFEST@"
+361 BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/assets/ads/lunch.bmp"
+362 BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/assets/ads/drama.bmp"
+363 BITMAP "@CMAKE_CURRENT_SOURCE_DIR@/assets/ads/parcel.bmp"

@@ -16,6 +16,7 @@
 #include "burndot/burndot.hpp"
 #include "burndot/panel_layout.hpp"
 #include "ads.hpp"
+#include "panel_promo.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -45,6 +46,8 @@ constexpr UINT kMsgLoaded = WM_APP + 1;
 constexpr UINT kMsgTray = WM_APP + 2;
 constexpr int kBallDip = ui::theme::ball_dip;
 constexpr int kPanelW = 400;
+constexpr int kHitPanelPromo = 102;
+constexpr int kHitDisablePromo = 103;
 constexpr int kPanelH = 660;
 constexpr int kShadow = ui::theme::shadow;
 constexpr UINT_PTR kAnimTimer = 1;
@@ -318,6 +321,7 @@ void release_ball() {
     g.hidden = false;
     g.spot = plan.spot;
     move_ball(plan.spot.x, plan.spot.y, true);
+    ui::ads().reclamp();
     if (plan.action == burndot::RestAction::Wait)
         SetTimer(g.ball, kDwellTimer, burndot::kSnapDwellMs, nullptr);
     else
@@ -458,8 +462,13 @@ void prepare_card() {
     // Measure both notice slots, but expose only real notices as controls.
     const auto count = g.panel_model.notices.size();
     if (count < 2) g.panel_model.notices.resize(2);
-    const int ad_band = ui::ads().extra_panel_dip();
-    g.card_layout = burndot::layout_panel(g.panel_model, expanded, card_avail_dip() - ad_band);
+    const auto& ads = ui::ads();
+    const int available = card_avail_dip();
+    const bool show_footer = ads.active() && available >= 520;
+    const int ad_band = show_footer ? jisu::kAdBandDip : 0;
+    const int banner_h = !ads.active() || available < 408 ? 0
+                       : ads.scheduler.settings.intensity == jisu::Intensity::Mild ? 56 : 92;
+    g.card_layout = burndot::layout_panel(g.panel_model, expanded, available - ad_band, banner_h);
     if (count < 2) {
         g.panel_model.notices.resize(count);
         const int base = static_cast<int>(burndot::PanelHit::NoticeBase);
@@ -467,9 +476,14 @@ void prepare_card() {
                       [&](const auto& box) { return box.id >= base + static_cast<int>(count) && box.id < base + 2; });
     }
     ui::ads().language = "zh";
-    ui::ads().add_panel_extras(g.card_layout);
+    ui::ads().add_panel_extras(g.card_layout, show_footer);
     g.card.extras.clear();
-    if (ui::ads().active()) {
+    const auto& banner = g.card_layout.header_banner;
+    if (banner.h > 0) {
+        g.card.extras.push_back({kHitDisablePromo, ui::panel_promo_disable_rect(banner), {}});
+        g.card.extras.push_back({kHitPanelPromo, banner, {}});
+    }
+    if (show_footer) {
         auto caption = [](jisu::GagKind kind, const char* idle_id) {
             auto& ads = ui::ads();
             if (ads.gag.running && ads.gag.kind == kind) {
@@ -482,7 +496,7 @@ void prepare_card() {
                 const auto& ids =
                     kind == jisu::GagKind::Clean ? jisu::clean_result_ids() : jisu::boost_result_ids();
                 const int index = std::clamp(ads.gag.result_index, 0, static_cast<int>(ids.size()) - 1);
-                return trw(ids[static_cast<std::size_t>(index)]);
+                return widen(jisu::tr("zh", ids[static_cast<std::size_t>(index)]));
             }
             return trw(idle_id);
         };
@@ -574,10 +588,12 @@ void paint_ball() {
     prepare_card();
     const burndot::PanelModel& model = g.panel_model;
     ui::BallWindow::paint(*rt, model, g.ball_font, g.ball_caption_font, ball_value_text(model),
-                          trw(model.ball_caption_key));
+                          trw(model.ball_caption_key), ui::ads().active());
     HRESULT end = rt->EndDraw();
-    publish_ball_text(ball_sentence(model));
-    ui::access_publish(g.ball, ball_sentence(model), ROLE_SYSTEM_PUSHBUTTON, {});
+    std::wstring description = ball_sentence(model);
+    if (ui::ads().active()) description += L" · 广告 · 仅为讽刺";
+    publish_ball_text(description);
+    ui::access_publish(g.ball, description, ROLE_SYSTEM_PUSHBUTTON, {});
 
     if (FAILED(end)) {
         g.ball_surface.reset();
@@ -663,6 +679,10 @@ void paint_panel() {
                         g.card.scroll_offset(), g.loading,     g.failed || g.scan_failed};
     ui::paint_card(*g.panel_target, g.dwrite, g.card, g.panel_colors, scene,
                    {{g.body_font, g.small_font, g.tag_font}, g.title_font, g.hero_font});
+    if (g.card_layout.header_banner.h > 0) {
+        ui::paint_panel_promo(*g.panel_target, g.dwrite, g.card_layout.header_banner, ui::ads().panel_campaign,
+                             focus == kHitPanelPromo, focus == kHitDisablePromo);
+    }
     if (g.small_font) ui::ads().paint_ticker(*g.panel_target, g.small_font);
 
     HRESULT end = g.panel_target->EndDraw();
@@ -678,6 +698,11 @@ void paint_panel() {
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
     UpdateLayeredWindow(g.panel, g.screen, &origin, &size, g.panel_surface.dc, &source, 0, &blend, ULW_ALPHA);
     g.card.publish_access(g.panel, ball_sentence(g.panel_model), [](int id) {
+        if (id == kHitPanelPromo) {
+            const auto& card = jisu::popup_catalog()[ui::ads().panel_campaign].frames.front();
+            return std::wstring(L"广告 · 仅为讽刺 · ") + widen(jisu::tr("zh", card.title_id));
+        }
+        if (id == kHitDisablePromo) return trw("disableAdsNow");
         const char* key = nullptr;
         switch (static_cast<burndot::PanelHit>(id)) {
             using enum burndot::PanelHit;
@@ -1379,18 +1404,12 @@ bool persist_ads(HWND, const jisu::Settings& ads, const std::filesystem::path& d
     if (!directory.empty() && directory != g.data_dir) ui::ads().folder = directory;
     else ui::ads().folder = g.data_dir;
     ui::ads().apply_settings(ads, ui::ads().folder);
-    if (g.panel_open) paint_panel();
     return true;
 }
 
 void open_membership(HWND owner) {
     ui::ads().folder = g.data_dir;
     ui::ads().language = "zh";
-    ui::ads().on_ads_changed = [] {
-        g.settings_ui.host.ads = ui::ads().scheduler.settings;
-        g.settings_ui.sync_ads();
-        if (g.panel_open) paint_panel();
-    };
     ui::ads().show_membership(owner);
 }
 
@@ -1408,6 +1427,7 @@ void edit_settings() {
 }
 
 void show_menu(HWND hwnd, bool tray) {
+    constexpr int first_campaign = 40;
     if (g.ball_tip) {
         SendMessageW(g.ball_tip, TTM_POP, 0, 0);
         SendMessageW(g.ball_tip, TTM_ACTIVATE, FALSE, 0);
@@ -1418,7 +1438,20 @@ void show_menu(HWND hwnd, bool tray) {
     AppendMenuW(menu, MF_STRING, 2, trw("settings").c_str());
     AppendMenuW(menu, MF_STRING, 3, trw("resetPosition").c_str());
     AppendMenuW(menu, MF_STRING, 6, trw("reportProblem").c_str());
-    if (ui::ads().active()) AppendMenuW(menu, MF_STRING, 7, trw("disableAdsNow").c_str());
+    if (ui::ads().active()) {
+        HMENU previews = CreatePopupMenu();
+        if (previews) {
+            int command = first_campaign;
+            for (const auto& campaign : jisu::popup_catalog()) {
+                const auto label = widen(jisu::tr("zh", campaign.frames.front().title_id));
+                AppendMenuW(previews, MF_STRING, command++, label.c_str());
+            }
+            const UINT flags = MF_POPUP | (ui::ads().arcade ? MF_GRAYED : 0);
+            AppendMenuW(menu, flags, reinterpret_cast<UINT_PTR>(previews), L"广告放映室");
+        }
+        AppendMenuW(menu, MF_STRING, 8, widen(jisu::tr("zh", "arcadeTitle")).c_str());
+        AppendMenuW(menu, MF_STRING, 7, trw("disableAdsNow").c_str());
+    }
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, 4, trw("quit").c_str());
     POINT point;
@@ -1429,7 +1462,9 @@ void show_menu(HWND hwnd, bool tray) {
     g.menu_open = false;
     DestroyMenu(menu);
     if (g.ball_tip) SendMessageW(g.ball_tip, TTM_ACTIVATE, TRUE, 0);
-    if (command == 1)
+    if (command >= first_campaign && command - first_campaign < static_cast<int>(jisu::popup_catalog().size()))
+        ui::ads().preview_campaign(command - first_campaign);
+    else if (command == 1)
         start_refresh();
     else if (command == 2)
         edit_settings();
@@ -1437,10 +1472,11 @@ void show_menu(HWND hwnd, bool tray) {
         reset_position();
     else if (command == 6)
         open_report();
-    else if (command == 7) {
+    else if (command == 8)
+        ui::ads().show_arcade();
+    else if (command == 7)
         ui::ads().disable_now(g.data_dir);
-        if (g.panel_open) paint_panel();
-    } else if (command == 4)
+    else if (command == 4)
         DestroyWindow(g.ball);
     else if (command == 5) {
         if (IsWindowVisible(g.ball)) {
@@ -1510,6 +1546,27 @@ HICON make_icon() {
     return icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
 }
 
+// DefWindowProc also sends WM_PRINTCLIENT for a WM_PRINT request with PRF_CLIENT.
+// Layered windows already have their client pixels in the top-down composition DIB.
+LRESULT CALLBACK print_layered_frame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR data) {
+    if (msg == WM_PRINTCLIENT) {
+        const auto& frame = *reinterpret_cast<const ui::Surface*>(data);
+        auto dc = reinterpret_cast<HDC>(wp);
+        if (!dc || !frame.dc || !frame.bitmap || ((lp & PRF_CHECKVISIBLE) && !IsWindowVisible(hwnd))) return 0;
+        DIBSECTION section{};
+        if (GetObjectW(frame.bitmap, sizeof(section), &section) && section.dsBm.bmBits) {
+            BITMAPINFO info{};
+            info.bmiHeader = section.dsBmih;
+            info.bmiHeader.biHeight = -frame.height;
+            SetDIBitsToDevice(dc, 0, 0, frame.width, frame.height, 0, 0, 0, frame.height,
+                              section.dsBm.bmBits, &info, DIB_RGB_COLORS);
+        }
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, print_layered_frame, id);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
         case WM_RBUTTONUP:
@@ -1534,6 +1591,7 @@ LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
             burndot::BallSpot placed = g.spot;
             if (g.hidden && g.spot.docked) placed = burndot::half_hide_ball(work, g.spot, ball_size_px());
             move_ball(placed.x, placed.y, true);
+            ui::ads().reclamp();
             return 0;
         }
         case WM_TIMER:
@@ -1559,7 +1617,9 @@ LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
                     }
                 }
             } else if (wparam == kProgressTimer) {
-                ui::ads().tick();
+                const auto& input = g.card.input;
+                const auto on_promo = [](int id) { return id == kHitPanelPromo || id == kHitDisablePromo; };
+                ui::ads().tick(on_promo(input.press) || on_promo(input.focus) || on_promo(input.hover));
                 if (g.loading) paint_ball();
                 if (g.panel_open && (g.loading || ui::ads().active())) paint_panel();
             } else if (wparam == kClockTimer) {
@@ -1642,6 +1702,7 @@ bool ask_custom_dates(int& from, int& until) {
                 break;
             }
             if (got == -1) break;
+            if (ui::ads().route_ad_message(message)) continue;
             if (!IsDialogMessageW(g.choice_ui.hwnd, &message)) {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
@@ -1738,6 +1799,10 @@ void activate_panel(HWND hwnd, int hit) {
         place_panel_window();
     } else if (hit == 30 || hit == 31 || hit == 32 || hit == 33) {
         open_details();
+    } else if (hit == kHitPanelPromo) {
+        ui::ads().preview_campaign(ui::ads().panel_campaign);
+    } else if (hit == kHitDisablePromo) {
+        ui::ads().disable_now(g.data_dir);
     } else if (hit == jisu::kHitClean || hit == jisu::kHitBoost) {
         ui::ads().on_panel_hit(hit);
         paint_panel();
@@ -1847,6 +1912,7 @@ int run_ui(HINSTANCE instance) {
     g.ball_ui.app_proc = ball_proc;
     g.ball = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"BurnDotJisuBall", trw("title").c_str(),
                              WS_POPUP, g.spot.x, g.spot.y, size, size, nullptr, nullptr, instance, &g.ball_ui);
+    SetWindowSubclass(g.ball, print_layered_frame, 1, reinterpret_cast<DWORD_PTR>(&g.ball_surface));
     ui::accessible_property(g.ball, nullptr, ROLE_SYSTEM_PUSHBUTTON);
     g.card.activate = activate_panel;
     g.card.repaint = paint_panel;
@@ -1858,7 +1924,7 @@ int run_ui(HINSTANCE instance) {
         if (ui::ads().membership && IsWindowVisible(ui::ads().membership)) return true;
         if (ui::ads().splash && IsWindowVisible(ui::ads().splash)) return true;
         for (const auto& popup : ui::ads().popups) {
-            if (popup.hwnd && IsWindowVisible(popup.hwnd)) return true;
+            if (popup && IsWindowVisible(popup)) return true;
         }
         return GetForegroundWindow() == g.ball;
     };
@@ -1888,6 +1954,7 @@ int run_ui(HINSTANCE instance) {
     g.panel =
         CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"BurnDotJisuPanel", trw("title").c_str(),
                         WS_POPUP, 0, 0, scale(kPanelW), scale(kPanelH), g.ball, nullptr, instance, &g.card);
+    SetWindowSubclass(g.panel, print_layered_frame, 1, reinterpret_cast<DWORD_PTR>(&g.panel_surface));
     if (!g.settings_data.always_on_top) {
         SetWindowPos(g.ball, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetWindowPos(g.panel, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1919,10 +1986,21 @@ int run_ui(HINSTANCE instance) {
     ui::ads().language = "zh";
     ui::ads().folder = g.data_dir;
     ui::ads().attach(g.ball, g.panel, g.instance, g.dwrite);
+    ui::ads().on_ads_changed = [] {
+        if (g.settings_ui.hwnd) {
+            g.settings_ui.host.ads = ui::ads().scheduler.settings;
+            g.settings_ui.sync_ads();
+        }
+        if (!ui::ads().active() && (g.card.input.focus == kHitPanelPromo || g.card.input.focus == kHitDisablePromo))
+            g.card.input.focus = static_cast<int>(burndot::PanelHit::Refresh);
+        paint_ball();
+        if (g.panel_open) place_panel_window();
+    };
     ui::ads().start();
     start_refresh();
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0)) {
+        if (ui::ads().route_ad_message(message)) continue;
         if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
             if (ui::ads().handle_escape()) continue;
         }
@@ -1951,6 +2029,7 @@ int run_ui(HINSTANCE instance) {
     release_format(g.small_font);
     release_format(g.tag_font);
     g.panel_colors.clear();
+    ui::release_panel_promo_resources();
     g.panel_surface.reset();
     g.ball_surface.reset();
     if (g.dwrite) g.dwrite->Release();
