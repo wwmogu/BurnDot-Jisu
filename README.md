@@ -1,0 +1,112 @@
+# BurnDot 极速版
+
+**这是 [BurnDot](https://github.com/wwmogu/BurnDot) 的极速版，开发也是极速完成，不保证功能与原项目一致。**
+
+英文仓库名：`BurnDot-Jisu`。版本：`0.5.1-jisu1`。
+
+本版在 BurnDot 0.5.1 的基础上做了两件事：界面**纯中文**，加入一堆**国产软件风格」广告（皮肤）**。广告不上网、不跟踪、不扣费、没有真的付款入口，也可以随时关掉。本体仍然只是读取本机已有的编程助手日志（Claude Code、Codex、Grok Build、Pi、DeepSeek Harness），统计 Token 用量和**估计**费用。
+
+数据文件夹、设置文件和可执行文件名都和正式版 BurnDot 错开，两套可以同时安装，互不影响。
+
+## 它会做什么、不会做什么
+
+- 只读本机日志，不会上传用量。
+- 不会写入 AppData 或 `~/.config`。只有在你选择了数据文件夹（或便携模式）之后，才会在该文件夹里写入缓存、设置、价格表和广告开关（`ads.json`）。
+- 唯一会访问网络的功能是你主动点的「更新价格表」，而且只发送 HTTPS GET。
+- 假广告全部写死在程序里，没有真实品牌仿冒，也没有能用的收款码或链接。每则广告都标着「广告 · 仅为讽刺」。
+- 费用是估计值，可能与账单不同。没有价格的模型会单独标出，不会被当成免费。
+
+## 安装（Windows x64）
+
+1. 从本仓库的发布页下载 `BurnDot-Jisu-0.5.1-jisu1-windows-x64.zip` 和 `SHA256SUMS`。
+2. 用 PowerShell 校验：`Get-FileHash <zip> -Algorithm SHA256`，对照校验和。
+3. 解压到任意目录，运行 `burndot-jisu.exe`（悬浮球）或 `burndot-jisu-cli.exe --help`（文字或 JSON 输出）。
+4. 程序没有数字签名，SmartScreen 可能会提示，这是预期情况。若缺少 `VCRUNTIME140.dll`，请安装 Microsoft Visual C++ 可再发行组件（x64）。
+
+本版可执行文件是 `burndot-jisu.exe` / `burndot-jisu-cli.exe`，数据指针是程序旁边的 `burndot-jisu-home.txt`，便携数据目录是 `burndot-jisu-data`，环境变量是 `BURNDOT_JISU_DATA_DIR`。请不要覆盖正式版 BurnDot 的 `burndot.exe` 或 `burndot-data`。
+
+在 Linux 上可以从源码编译命令行程序（见下方）。Windows 悬浮球界面目前只在 Windows（或 Wine）下构建。
+
+## 第一次使用
+
+启动后会先询问数据文件夹：
+
+- **选择文件夹…**：设置和缓存写到你指定的目录。
+- **便携模式（放在程序旁边）**：使用 `burndot-jisu-data`。
+- **不保存，仅本次使用**：这次不写设置和缓存；广告开关也不会被记住。
+
+然后会出现约 5 秒的开屏小广告（可按 Esc 关掉），以及屏幕边缘的悬浮球。点击悬浮球打开用量面板。
+
+## 怎么关掉广告
+
+随便选一种即可：
+
+- 右键悬浮球，选 **立即关闭广告**。
+- 打开 **设置 → 广告**，把强度调成「关闭」，或点「关闭广告」，在假会员页选 **我是穷人，直接关闭**。
+- 开屏和弹窗都可以按 **Esc** 关掉；弹窗不会抢走键盘焦点，也不会挡住悬浮球。
+
+广告强度有四档：关闭、轻微、烦人（默认）、全家桶套装。若你选了数据文件夹，开关会记在该目录的 `ads.json` 里；没选文件夹则只对本次生效。
+
+这些广告是整活，不是系统警告，也不会安装「全家桶」或开机项。假会员页上的图案**不是**收款码，不能付款，也没有链接。
+
+## 命令行
+
+Windows 请用 `burndot-jisu-cli.exe`（`burndot-jisu.exe` 只会打开窗口）。Linux 构建得到的程序名是 `burndot-jisu`。
+
+```
+burndot-jisu-cli.exe
+burndot-jisu-cli.exe --json
+burndot-jisu-cli.exe --diagnose
+burndot-jisu-cli.exe --help
+```
+
+本版只有中文输出。`--language` 选项会被忽略。JSON 字段名仍是英文（`schemaVersion` 为 1），这是为了和正式版保持同一份契约。
+
+## 从源码构建
+
+Linux：
+
+```sh
+sudo apt install build-essential cmake ninja-build python3 libcurl4-openssl-dev
+cmake -S . -B build -G Ninja
+cmake --build build
+./build/burndot_tests
+python3 scripts/check_privacy.py
+```
+
+交叉编译 Windows 程序可用 `scripts/package_windows.sh`（需要 MinGW-w64）。用 MSVC 可参考 `scripts/package_windows.ps1`。
+
+本机使用 Visual Studio 2022 构建时，给资源编译器指定 UTF-8，以正确读取中文项目路径和产品名：
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_RC_FLAGS=/c65001
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+## 和正式版 BurnDot 的关系
+
+上游是 [wwmogu/BurnDot](https://github.com/wwmogu/BurnDot) 0.5.1。本仓库保留了它的 MIT 许可证和第三方声明，并在此基础上增加讽刺广告与中文界面。
+
+请把正式版的问题开到 BurnDot 仓库；把极速版（广告、中文界面、改名）的问题开到本仓库。
+
+### 同步主项目的底层更新
+
+极速版有独立的提交历史。初始源码对应的上游版本是 `v0.5.1`，基准提交是 `94e4629753150aa2e075e69eacb69abc8508a835`。新克隆的仓库里执行一次：
+
+```sh
+git remote add --no-tags upstream https://github.com/wwmogu/BurnDot.git
+```
+
+之后可随时获取主项目更新，查看基准之后的提交：
+
+```sh
+git fetch upstream
+git log --reverse --oneline 94e4629753150aa2e075e69eacb69abc8508a835..upstream/main
+```
+
+从最新的极速版 `main` 新建同步分支，用 `git cherry-pick -x <提交SHA>` 引入需要的修复。有依赖的提交按从旧到新的顺序挑选。`-x` 会在提交信息中记录上游来源，便于下次核对。如果同一提交也改到了界面，处理冲突时保留极速版的中文文案、广告入口和独立数据路径，测试通过后再合回 `main`。
+
+## 许可
+
+MIT。见 [LICENSE](LICENSE) 和 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
