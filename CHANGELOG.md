@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Windows x64 ZIP now includes the floating-ball app, `burndot-jisu.exe`, as its only executable. Developers can still build the command-line tool from source on Windows and Linux.
+
 ## 0.6.0-jisu1
 
 - Sync BurnDot v0.6.0 (upstream commit `c7bbc4871474b8115a402bffde57172bd3fdb93b`). The fork retains its independent data directory, executable names, Chinese interface and local advertising preferences.

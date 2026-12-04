@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository is **BurnDot 极速版** (`BurnDot-Jisu`), a satirical unofficial fork of [BurnDot](https://github.com/wwmogu/BurnDot) 0.6.0. The user-visible product is Chinese only. The canonical user README is **README.md in Chinese** (not English). Do not reintroduce a language setting or English UI copy. Fake ads stay hard-coded and offline; `ads.json` is written only inside the chosen data folder (`burndot-jisu-data` / `burndot-jisu-home.txt` / `BURNDOT_JISU_DATA_DIR`). Executables are `burndot-jisu.exe` and `burndot-jisu-cli.exe`. Do not write official BurnDot paths (`burndot-home.txt`, `BURNDOT_DATA_DIR`). Code comments, commit messages, this file, CONTRIBUTING.md, SECURITY.md and CHANGELOG.md stay in English.
+This repository is **BurnDot 极速版** (`BurnDot-Jisu`), a satirical unofficial fork of [BurnDot](https://github.com/wwmogu/BurnDot) 0.6.0. The user-visible product is Chinese only. The canonical user README is **README.md in Chinese** (not English). Do not reintroduce a language setting or English UI copy. Fake ads stay hard-coded and offline; `ads.json` is written only inside the chosen data folder (`burndot-jisu-data` / `burndot-jisu-home.txt` / `BURNDOT_JISU_DATA_DIR`). The Windows release ZIP contains one executable, `burndot-jisu.exe`. The CLI is available in source builds. Do not write official BurnDot paths (`burndot-home.txt`, `BURNDOT_DATA_DIR`). Code comments, commit messages, this file, CONTRIBUTING.md, SECURITY.md and CHANGELOG.md stay in English.
 
 The rest of this file is the upstream BurnDot agent guide, with names that still say BurnDot in examples.
 
@@ -13,20 +13,20 @@ Humans should start with [README.md](README.md). This file is English only.
 BurnDot reads the usage logs that coding agents (Claude Code, Codex, Grok Build, Pi, DeepSeek Harness, Google Antigravity)
 already write on the user's computer and reports token counts and an **estimated** cost.
 
-- `burndot.exe`: Windows floating ball and card (Win32 + Direct2D). GUI subsystem, runs no commands.
-- `burndot-cli.exe` (Windows) / `burndot` (Linux): console program, text or JSON output.
+- Windows users run `burndot-jisu.exe` for the floating ball and card (Win32 + Direct2D).
+- Source builds provide `burndot-jisu-cli.exe` on Windows and `burndot-jisu` on Linux for text or JSON output.
 - C++20, CMake, no package manager. Two vendored dependencies: yyjson and zstd.
 
 ## Helping someone install or use it
 
 If the person wants to *use* BurnDot rather than change it:
 
-1. Windows 10 or later, x64. Get the latest zip and `SHA256SUMS.txt` from
-   <https://github.com/wwmogu/BurnDot/releases/latest>. The zip is named
-   `BurnDot-X.Y.Z-windows-x64.zip`.
+1. Windows 10 or later, x64. Check the [BurnDot-Jisu releases](https://github.com/wwmogu/BurnDot-Jisu/releases)
+   for a matching `BurnDot-Jisu-<version>-windows-x64.zip` and `SHA256SUMS.txt`.
+   If the desired version has no package there, use the build instructions in `README.md`.
 2. Verify the SHA256 (`Get-FileHash <zip> -Algorithm SHA256` in PowerShell), then extract anywhere.
-3. Run `burndot.exe` (the floating ball) or `burndot-cli.exe --help` (text and JSON output).
-   The executables are unsigned, so SmartScreen may warn; that is expected. If a `VCRUNTIME140.dll`
+3. Run `burndot-jisu.exe` to open the floating ball.
+   The executable is unsigned, so SmartScreen may warn. If a `VCRUNTIME140.dll`
    error appears, install the Microsoft Visual C++ Redistributable (x64).
 4. On other platforms, or if they prefer, build from source (see "Build and test").
 

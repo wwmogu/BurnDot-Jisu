@@ -208,9 +208,11 @@ TEST(the_window_executable_does_not_run_commands) {
     CHECK(!burndot::gui_exe_has_cli_args(1));
     CHECK(burndot::gui_exe_has_cli_args(2));
     const std::string hint = burndot::kGuiCliHint;
-    CHECK(hint.find("burndot-jisu-cli.exe") != std::string::npos);
-    CHECK(hint.find("--diagnose") != std::string::npos);
-    CHECK(hint.find("MessageBox") == std::string::npos);
+    CHECK(hint.find("不带参数打开 burndot-jisu.exe") != std::string::npos);
+    CHECK(hint.find("设置 → 关于") != std::string::npos);
+    CHECK(hint.find("查看版本") != std::string::npos);
+    CHECK(hint.find("报告问题") != std::string::npos);
+    CHECK(hint.find("burndot-jisu-cli.exe") == std::string::npos);
     CHECK_EQ(hint.find('\n'), hint.size() - 1);
     CHECK(hint.size() >= 2 && hint[hint.size() - 2] == '\r');
 }

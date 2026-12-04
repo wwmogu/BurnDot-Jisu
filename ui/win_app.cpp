@@ -500,9 +500,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     int argc = 0;
     LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (wide) LocalFree(wide);
-    // Commands belong to burndot-cli.exe. This process never attaches a console
-    // and never rebinds stdout. One WriteFile is only the hint, and only when the
-    // parent already handed us a standard handle (a redirect). No message box.
+    // Use inherited handles to report unsupported arguments before starting the UI.
     if (burndot::gui_exe_has_cli_args(argc)) {
         const HANDLE out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
         const HANDLE err_handle = GetStdHandle(STD_ERROR_HANDLE);

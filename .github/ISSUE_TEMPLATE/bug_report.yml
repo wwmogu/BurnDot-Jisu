@@ -1,5 +1,5 @@
 name: Bug report
-description: Something is wrong or missing in the numbers, the window, or the command line
+description: Report a problem in the Windows app or a tool built from source
 labels: ["bug"]
 body:
   - type: markdown
@@ -9,8 +9,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: BurnDot version
-      description: Output of `burndot-cli --version`
+      label: BurnDot 极速版 version
+      description: Open 设置 → 关于. If the app will not start, check the product version in the executable's properties. For a source-built CLI, use --version.
     validations:
       required: true
   - type: input
@@ -41,8 +41,8 @@ body:
   - type: textarea
     id: diagnose
     attributes:
-      label: Output of `burndot-cli --diagnose`
-      description: It reads logs and writes nothing. Paste the text, or use Details > Copy in the window. Remove anything you do not want public.
+      label: Problem report or relevant error text
+      description: In 设置 → 关于, select 查看报告… and then 复制. Review the text before pasting it here. If the app cannot start or you built the CLI from source, paste the relevant error text instead.
       render: text
     validations:
       required: true

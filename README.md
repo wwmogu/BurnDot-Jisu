@@ -20,20 +20,18 @@
 
 1. 源码构建见下文。发布包的文件名是 `BurnDot-Jisu-0.6.0-jisu1-windows-x64.zip`，校验文件是 `SHA256SUMS.txt`。
 2. 用 PowerShell 校验：`Get-FileHash <zip> -Algorithm SHA256`，对照校验和。
-3. 解压到任意目录，运行 `burndot-jisu.exe`（悬浮球）或 `burndot-jisu-cli.exe --help`（文字或 JSON 输出）。
+3. 解压到任意目录，双击 `burndot-jisu.exe` 打开悬浮球。这是 Windows 发布包里唯一的程序。
 4. 程序没有数字签名，SmartScreen 可能会提示，这是预期情况。若缺少 `VCRUNTIME140.dll`，请安装 Microsoft Visual C++ 可再发行组件（x64）。
 
-本版可执行文件是 `burndot-jisu.exe` / `burndot-jisu-cli.exe`，数据指针是程序旁边的 `burndot-jisu-home.txt`，便携数据目录是 `burndot-jisu-data`，命令行工具的数据目录环境变量是 `BURNDOT_JISU_DATA_DIR`。请不要覆盖正式版 BurnDot 的 `burndot.exe` 或 `burndot-data`。
-
-在 Linux 上可以从源码编译命令行程序（见下方）。Windows 悬浮球界面目前只在 Windows（或 Wine）下构建。
+数据指针是程序旁边的 `burndot-jisu-home.txt`，便携数据目录是 `burndot-jisu-data`。请不要覆盖正式版 BurnDot 的 `burndot.exe` 或 `burndot-data`。
 
 ## 从 0.5.1 极速版升级
 
-退出旧版，在原目录替换两个可执行文件即可。已有便携数据、广告开关和悬浮球来源选择会继续使用。想把新版支持的 Google Antigravity 加到球上，可以在设置中勾选。
+退出旧版，将新的 `burndot-jisu.exe` 复制到原目录，替换同名文件即可。已有便携数据、广告开关和悬浮球来源选择会继续使用。想把新版支持的 Google Antigravity 加到球上，可以在设置中勾选。
 
 - 悬浮球和面板支持跟随系统、深色与浅色主题。打开「设置 → 悬浮球与外观」可以切换 BITE 和像素皮肤，也可从所选数据目录下的 `skins/<名称>/skin.json` 读取自定义皮肤。见[皮肤格式](docs/skins.md)。
 - 面板会保持打开，拖动标题可以带着悬浮球一起移动。「设置 → 来源」承接旧版详情，「设置 → 价格」提供按价格表重算的选项。设置改动即时生效。
-- 统计支持超过 512 MB 的 Codex 日志。「报告问题」会隐去路径与用户名，可以直接复制，也可以保存到选定的数据目录。命令行 `--diagnose` 仍会显示本机路径，请在分享前检查。
+- 统计支持超过 512 MB 的 Codex 日志。打开「设置 → 关于」可以查看版本，点「查看报告…」可以复制排查问题用的文字，也可以保存到选定的数据目录。报告会隐去路径和用户名，分享前请再读一遍。
 
 ## 第一次使用
 
@@ -83,16 +81,17 @@
 
 这些广告是整活，不是系统警告，也不会安装「全家桶」或开机项。假会员页上的图案**不是**收款码，不能付款，也没有链接。
 
-## 命令行
+## 开发用命令行（从源码构建）
 
-Windows 请用 `burndot-jisu-cli.exe`（`burndot-jisu.exe` 只会打开窗口）。Linux 构建得到的程序名是 `burndot-jisu`。
+需要文字或 JSON 输出时，可按下文在 Windows 或 Linux 上从源码构建。用 Visual Studio 构建 Release 后，可在项目根目录运行：
 
+```powershell
+.\build\Release\burndot-jisu-cli.exe --json
+.\build\Release\burndot-jisu-cli.exe --diagnose
+.\build\Release\burndot-jisu-cli.exe --help
 ```
-burndot-jisu-cli.exe
-burndot-jisu-cli.exe --json
-burndot-jisu-cli.exe --diagnose
-burndot-jisu-cli.exe --help
-```
+
+Linux 对应的程序是 `./build/burndot-jisu`，两边的选项相同。命令行工具支持用 `BURNDOT_JISU_DATA_DIR` 指定数据目录。`--diagnose` 会显示本机路径，分享前请检查。
 
 本版只有中文输出。`--language` 选项会被忽略。JSON 字段名仍是英文（`schemaVersion` 为 1），这是为了和正式版保持同一份契约。
 

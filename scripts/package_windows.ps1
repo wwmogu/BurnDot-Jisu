@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-  Build BurnDot with MSVC (Release, x64) and write a release zip plus SHA256SUMS.
+  Package the BurnDot Jisu Windows GUI and its SHA256SUMS.txt.
 
 .DESCRIPTION
   Run from a Developer PowerShell for VS 2022 (cmake and cl on PATH). The zip holds
-  the two executables, the READMEs, the changelog, LICENSE and THIRD_PARTY_NOTICES.md.
+  burndot-jisu.exe, the READMEs, the changelog, LICENSE and THIRD_PARTY_NOTICES.md.
   Output goes to dist\ in the repository root. Nothing is pushed or uploaded.
 
 .PARAMETER BuildDir
   Reuse this already-built directory (it must contain burndot-jisu.exe, directly or under Release\).
-  omitted, a temporary build directory is created and removed afterwards.
+  If omitted, build the GUI in a temporary directory.
 #>
 param([string]$BuildDir = "")
 
@@ -28,32 +28,33 @@ if (-not $BuildDir) {
     $temp = $true
     cmake -S $root -B $BuildDir -G "Visual Studio 17 2022" -A x64 -DCMAKE_RC_FLAGS=/c65001
     if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
-    cmake --build $BuildDir --config Release
+    cmake --build $BuildDir --config Release --target burndot-jisu
     if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
 }
 $release = Join-Path $BuildDir "Release"
 if (-not (Test-Path (Join-Path $release "burndot-jisu.exe"))) { $release = $BuildDir }  # single-config generators such as Ninja
-foreach ($exe in "burndot-jisu.exe", "burndot-jisu-cli.exe") {
-    if (-not (Test-Path (Join-Path $release $exe))) { throw "Missing $exe in $release" }
-}
+$gui = Join-Path $release "burndot-jisu.exe"
+if (-not (Test-Path -LiteralPath $gui -PathType Leaf)) { throw "Missing $gui" }
 
 $name = "BurnDot-Jisu-$version-jisu1-windows-x64"
-$stage = Join-Path ([IO.Path]::GetTempPath()) ("burndot-stage-" + [guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Path $stage | Out-Null
-Copy-Item (Join-Path $release "burndot-jisu.exe") $stage
-Copy-Item (Join-Path $release "burndot-jisu-cli.exe") $stage
+$files = @($gui)
 foreach ($f in "README.md", "README_CN.md", "CHANGELOG.md", "LICENSE", "THIRD_PARTY_NOTICES.md") {
-    Copy-Item (Join-Path $root $f) $stage
+    $files += Join-Path $root $f
 }
 
 $dist = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $zip = Join-Path $dist "$name.zip"
-if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip
+Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path (Join-Path $dist "SHA256SUMS.txt") -Value "$hash  $name.zip" -Encoding ascii
-Remove-Item -Recurse -Force $stage
-if ($temp) { Remove-Item -Recurse -Force $BuildDir }
+if ($temp) {
+    $created = (Get-Item -LiteralPath $BuildDir).FullName
+    $tempRoot = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
+    if ((Split-Path -Parent $created) -ne $tempRoot -or (Split-Path -Leaf $created) -notmatch '^burndot-pkg-[a-f0-9]{32}$') {
+        throw "Unexpected temporary build directory: $created"
+    }
+    Remove-Item -LiteralPath $created -Recurse -Force
+}
 Write-Host "wrote $zip"
 Write-Host "sha256 $hash"

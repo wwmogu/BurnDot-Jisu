@@ -1,6 +1,6 @@
 # Contributing
 
-This tree is **BurnDot 极速版**, a satirical unofficial fork of BurnDot 0.6.0. User-facing text is Chinese; README.md is Chinese. Release zip name: `BurnDot-Jisu-0.6.0-jisu1-windows-x64.zip`. Executables: `burndot-jisu.exe`, `burndot-jisu-cli.exe`. Do not ship a data folder in the zip.
+This tree is **BurnDot 极速版**, a satirical unofficial fork of BurnDot 0.6.0. User-facing text and README.md are in Chinese. The Windows ZIP contains one executable, `burndot-jisu.exe`, plus the project documents. Source builds also provide a developer CLI and its golden tests. Do not ship a data folder in the zip.
 
 The sections below are the upstream BurnDot contributor guide; read them with the fork names above in mind.
 
@@ -79,7 +79,7 @@ it runs on when they are four characters or longer.
 
 ## Reporting bugs
 
-Use the bug report issue template and paste the output of `burndot-cli --diagnose`. It removes your home directory and account name, but please read it before posting. Do not attach raw logs.
+In the Windows app, open **设置 → 关于** for the version, then **查看报告… → 复制** for the redacted problem report. Review the text before pasting it into the bug report template. For a source-build CLI bug, include the command, version and relevant error text. Do not attach raw logs.
 
 ## Releasing (maintainers)
 
@@ -116,11 +116,11 @@ Then move the "Unreleased" items in `CHANGELOG.md` under a new `## X.Y.Z` headin
 - `python3 scripts/check_privacy.py`
 - Build and run the tests (`ctest --test-dir build --output-on-failure`) on Linux and on Windows.
 - Personal-info scan of the tree before tagging: no real usernames, home paths, machine names, e-mail addresses, session ids, or copied real logs (`grep -rIn` for your own account and machine names).
-- Start `burndot.exe` once by hand: the ball appears, the card opens, Settings opens and closes.
+- Start the packaged `burndot-jisu.exe` by hand and check that the ball appears, the card opens, and Settings opens and closes.
 
 ### 4. Tag and let CI build
 
-Push the tag `vX.Y.Z`. The CI workflow (`.github/workflows/ci.yml`) runs on release tags, on pull requests from forks, and on manual start; it does not run on ordinary pushes. For a tag it builds and tests on Linux and on Windows (MSVC), then uploads `BurnDot-X.Y.Z-windows-x64.zip` and `SHA256SUMS.txt` as a workflow artifact.
+The CI workflow (`.github/workflows/ci.yml`) runs on release tags, pull requests from forks and manual starts. A release tag builds and tests on Linux and Windows (MSVC), then uploads `BurnDot-Jisu-<version>-windows-x64.zip` and `SHA256SUMS.txt` as a workflow artifact.
 
 To build the same files locally, from a Developer PowerShell for VS 2022 in the repository root:
 
@@ -128,7 +128,7 @@ To build the same files locally, from a Developer PowerShell for VS 2022 in the 
 powershell -ExecutionPolicy Bypass -File scripts\package_windows.ps1
 ```
 
-It writes `dist\BurnDot-X.Y.Z-windows-x64.zip` (both executables, `README.md`, `README_CN.md`, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md`) and `dist\SHA256SUMS.txt`. Pass `-BuildDir` to reuse a build you already made. `scripts/package_windows.sh` does the same for a MinGW cross build on Linux.
+It writes `dist\BurnDot-Jisu-<version>-windows-x64.zip` and `dist\SHA256SUMS.txt`. The ZIP contains `burndot-jisu.exe`, `README.md`, `README_CN.md`, `CHANGELOG.md`, `LICENSE` and `THIRD_PARTY_NOTICES.md`. Pass `-BuildDir` to reuse a build you already made. `scripts/package_windows.sh` produces the same package layout from a MinGW cross build on Linux.
 
 Release files are named `<Name>-<version>-<os>-<arch>.<ext>` with the common platform words (`windows`, `linux`, `macos`; `x64`, `arm64`).
 
@@ -137,6 +137,6 @@ Release files are named `<Name>-<version>-<os>-<arch>.<ext>` with the common pla
 Create the GitHub release from the tag and attach the zip and `SHA256SUMS.txt`. Do not commit zips or executables to the repository. The release notes include, every time:
 
 - What changed (from `CHANGELOG.md`).
-- **The executables are not code-signed.** SmartScreen may warn; verify the SHA256 sums.
+- The Windows executable is unsigned, so SmartScreen may warn. Verify the ZIP against `SHA256SUMS.txt` before extracting it.
 - The Visual C++ Redistributable (x64) is required (dynamic MSVC runtime).
 - Known issues that still apply.
