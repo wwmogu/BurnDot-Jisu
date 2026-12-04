@@ -1,5 +1,6 @@
 #pragma once
 #include "draw.hpp"
+#include "pixel_paint.hpp"
 #include "theme.hpp"
 #include "widgets.hpp"
 #include <array>
@@ -20,34 +21,34 @@ public:
                            static_cast<float>(rect.bottom()));
     }
     virtual void paint(Canvas& canvas, D2D1_RECT_F r, IDWriteTextFormat* font, const Labels&, bool selected) const {
-        if (!caption.empty()) face(canvas, r, font, caption, selected, 6);
+        if (!caption.empty()) face(canvas, r, font, caption, selected, theme::skin.metrics.control_radius);
     }
-    void overlay(Canvas& canvas, D2D1_RECT_F r, const Interaction& state) const {
-        if (id == state.focus || id == state.press || id == state.hover)
-            canvas.round(r, 5, id == state.press ? theme::accent : id == state.focus ? theme::ink : theme::muted, true);
+    // `card`: the ring is on the card, where the pixel style draws on its 2 DIP cell.
+    void overlay(Canvas& canvas, D2D1_RECT_F r, const Interaction& state, bool card = false) const {
+        if (id == state.focus || id == state.press || id == state.hover) {
+            const Role color = id == state.press ? Role::Accent : id == state.focus ? Role::Focus : Role::InkMuted;
+            // The pixel style draws the ring on whole device pixels: one notched cell thick on the card,
+            // square and 1 DIP (2 in high contrast) in the other windows.
+            if (pixel::active() && card)
+                pixel::outline(*canvas.target(), canvas.brush(color), r);
+            else if (pixel::active())
+                pixel::frame(*canvas.target(), canvas.brush(color), r, pixel::line_width());
+            else
+                canvas.round(r, 5, color, true);
+        }
     }
 
 protected:
     static void face(Canvas& canvas, D2D1_RECT_F r, IDWriteTextFormat* font, std::wstring_view text, bool selected,
                      float radius) {
-        canvas.round(r, radius, selected ? theme::accent : theme::line, !selected);
+        canvas.round(r, radius, selected ? Role::Accent : Role::Border, !selected);
         r.left += 2;
         r.right -= 2;
-        canvas.centered(text, font, r, selected ? theme::card : theme::ink);
+        canvas.centered(text, font, r, selected ? Role::Surface : Role::Ink);
     }
 
 private:
     std::wstring caption;
-};
-class Pill : public Button {
-public:
-    Pill(int action, burndot::DipRect bounds, size_t index) : Button(action, bounds), index_(index) {}
-    void paint(Canvas& c, D2D1_RECT_F r, IDWriteTextFormat* font, const Labels& labels, bool selected) const override {
-        face(c, r, font, labels[index_], selected, 6);
-    }
-
-private:
-    size_t index_;
 };
 class PillGroup {
 public:
@@ -57,20 +58,6 @@ public:
         input.tab(order, backwards);
         return true;
     }
-};
-class SegmentedControl : public PillGroup {
-public:
-    class Segment : public Button {
-    public:
-        Segment(int action, burndot::DipRect bounds, size_t index) : Button(action, bounds), index_(index) {}
-        void paint(Canvas& c, D2D1_RECT_F r, IDWriteTextFormat* font, const Labels& labels,
-                   bool selected) const override {
-            face(c, r, font, labels[index_], selected, 6);
-        }
-
-    private:
-        size_t index_;
-    };
 };
 class Chip : public Button {
 public:
@@ -86,7 +73,7 @@ public:
     void paint(Canvas& c, D2D1_RECT_F r, IDWriteTextFormat* font, const Labels& labels, bool) const override {
         badge(c, r, font, text_.empty() ? std::wstring_view(labels[index_]) : std::wstring_view(text_), color_);
     }
-    Chip(burndot::DipRect slot, std::wstring text, unsigned color)
+    Chip(burndot::DipRect slot, std::wstring text, Role color)
         : Button(0, measure(slot)), index_(0), text_(std::move(text)), color_(color) {}
     static burndot::DipRect measure(burndot::DipRect slot) {
         slot.h = std::min(slot.h, 22);
@@ -94,8 +81,11 @@ public:
     }
 
 private:
-    static void badge(Canvas& c, D2D1_RECT_F r, IDWriteTextFormat* font, std::wstring_view text, unsigned color) {
-        c.round(r, 5, theme::line);
+    static void badge(Canvas& c, D2D1_RECT_F r, IDWriteTextFormat* font, std::wstring_view text, Role color) {
+        if (pixel::active())
+            pixel::fill_rect(*c.target(), c.brush(Role::Border), r);
+        else
+            c.round(r, 5, Role::Border);
         r.left += 5;
         c.text(text, font, r, color);
     }
@@ -103,12 +93,13 @@ private:
 private:
     size_t index_;
     std::wstring text_;
-    unsigned color_ = theme::accent;
+    Role color_ = Role::Accent;
 };
 
 class ScrollArea : public Button {
 public:
-    explicit ScrollArea(int action) : Button(action, {}) {}
+    // `card`: the card's row scroll bar, which the pixel style draws on its 2 DIP cell.
+    explicit ScrollArea(int action, bool card = false) : Button(action, {}), card_(card) {}
     void measure(burndot::DipRect view, int content) {
         viewport_ = view;
         content_ = std::max(content, 1);
@@ -147,18 +138,58 @@ public:
         if (height <= 0 || !maximum()) return;
         const float thumb = thumb_height(height);
         const float travel = height - thumb;
+        if (pixel::active() && card_) {
+            paint_cells(c, r, thumb);
+            return;
+        }
         r.left += 3;
         r.right -= 3;
-        c.round(r, 2, theme::line);
+        // The pixel style draws the track and the thumb square, on whole device pixels.
+        const bool square = pixel::active();
+        if (square)
+            pixel::fill_rect(*c.target(), c.brush(Role::Border), r);
+        else
+            c.round(r, 2, Role::Border);
         r.top += travel * static_cast<float>(offset_) / static_cast<float>(std::max(1, content_ - rect.h));
         r.bottom = r.top + thumb;
-        c.round(r, 2, theme::muted);
+        if (square)
+            pixel::fill_rect(*c.target(), c.brush(Role::InkMuted), r);
+        else
+            c.round(r, 2, Role::InkMuted);
     }
 
 private:
     float thumb_height(float height) const {
         return std::min(height, std::max(4.f, height * height / static_cast<float>(content_)));
     }
+    // The card's scroll bar in the pixel style: a track and a thumb two cells wide (less where the focus
+    // ring, one cell thick on the edge of `r`, would leave no pixel of air), centred in `r`. The thumb is a
+    // whole number of cells long and moves a cell at a time from the track's top; at the end of its
+    // travel it meets the track's bottom.
+    void paint_cells(Canvas& c, D2D1_RECT_F r, float thumb) const {
+        auto& rt = *c.target();
+        const pixel::Aliased aliased(rt);
+        const float scale = pixel::scale_of(rt);
+        const int cell = pixel::cell_px(scale);
+        const auto p = pixel::snap(r, scale);
+        const int width = std::clamp(p.x1 - p.x0 - 2 * cell - 2, cell, 2 * cell);
+        const int left = p.x0 + (p.x1 - p.x0 - width) / 2;
+        // The track's ends keep a pixel of air inside the ring's notched corners too.
+        const int inset = p.y1 - p.y0 > 4 * (2 * cell + 1) ? 2 * cell + 1 : 0;
+        const int y0 = p.y0 + inset, y1 = p.y1 - inset;
+        const int height = y1 - y0;
+        pixel::fill_px(rt, c.brush(Role::Border), left, y0, width, height, scale);
+        const float share =
+            std::clamp(static_cast<float>(offset_) / static_cast<float>(std::max(1, content_ - rect.h)), 0.f, 1.f);
+        const int cells = std::max(1, height / cell);
+        const int thumb_cells =
+            std::clamp(static_cast<int>(std::lround(thumb * scale / static_cast<float>(cell))), 1, cells);
+        const int top_cells = static_cast<int>(std::lround(static_cast<float>(cells - thumb_cells) * share));
+        // The last position meets the track's end even when the track is not a whole number of cells.
+        const int top = top_cells == cells - thumb_cells ? y1 - thumb_cells * cell : y0 + top_cells * cell;
+        pixel::fill_px(rt, c.brush(Role::InkMuted), left, top, width, thumb_cells * cell, scale);
+    }
+    bool card_ = false;
     burndot::DipRect viewport_{};
     int content_ = 1;
     int offset_ = 0;

@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.0-jisu1
+
+- Sync BurnDot v0.6.0 (upstream commit `c7bbc4871474b8115a402bffde57172bd3fdb93b`). The fork retains its independent data directory, executable names, Chinese interface and local advertising preferences.
+- Integrate the rebuilt ball, card and modeless Settings, light/dark themes, BITE and Pixel skins, local skin files and the new Sources page with the fork's ad controls.
+- Add Google Antigravity usage, streamed Codex logs, safer settings and cache writes, improved report redaction and per-installation single-instance handling.
 
 - Added a Chinese offline arcade with an exact-total shopping puzzle and a parcel matching game. Open it from a notice or the ball menu. Scheduled ads pause during play.
 - Added four playable parody campaigns, three original product and drama images embedded in the Windows executable, and a ball-menu screening room for previewing each campaign.

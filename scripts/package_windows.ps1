@@ -18,7 +18,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $cmake = Get-Content (Join-Path $root "CMakeLists.txt") -Raw
 if ($cmake -notmatch 'project\(burndot VERSION ([0-9]+\.[0-9]+\.[0-9]+)') { throw "Could not read the version from CMakeLists.txt" }
 $version = $Matches[1]
-$header = Get-Content (Join-Path $root "include\burndot\burndot.hpp") -Raw
+$header = Get-Content (Join-Path $root "include\burndot\version.hpp") -Raw
 if ($header -notmatch 'kVersion = "([0-9]+\.[0-9]+\.[0-9]+)"') { throw "Could not read kVersion" }
 if ($Matches[1] -ne $version) { throw "Version mismatch: CMakeLists.txt $version, kVersion $($Matches[1])" }
 
@@ -26,7 +26,7 @@ $temp = $false
 if (-not $BuildDir) {
     $BuildDir = Join-Path ([IO.Path]::GetTempPath()) ("burndot-pkg-" + [guid]::NewGuid().ToString("N"))
     $temp = $true
-    cmake -S $root -B $BuildDir -G "Visual Studio 17 2022" -A x64
+    cmake -S $root -B $BuildDir -G "Visual Studio 17 2022" -A x64 -DCMAKE_RC_FLAGS=/c65001
     if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
     cmake --build $BuildDir --config Release
     if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
@@ -37,7 +37,7 @@ foreach ($exe in "burndot-jisu.exe", "burndot-jisu-cli.exe") {
     if (-not (Test-Path (Join-Path $release $exe))) { throw "Missing $exe in $release" }
 }
 
-$name = "BurnDot-Jisu-0.5.1-jisu1-windows-x64"
+$name = "BurnDot-Jisu-$version-jisu1-windows-x64"
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("burndot-stage-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item (Join-Path $release "burndot-jisu.exe") $stage

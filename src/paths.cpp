@@ -1,7 +1,14 @@
-#include "burndot/burndot.hpp"
+#include "burndot/ball_readout.hpp"
+#include "burndot/paths.hpp"
+#include "burndot/settings.hpp"
+#include "burndot/skin.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
 
 #include "json_util.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -86,6 +93,25 @@ std::filesystem::path portable_data_dir() {
     return exe.parent_path() / "burndot-jisu-data";
 }
 
+std::string single_instance_name(const std::filesystem::path& program_dir) {
+    std::string text = path_to_utf8(program_dir);
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c == '/') c = '\\';
+    }
+    while (text.size() > 1 && text.back() == '\\') text.pop_back();
+    // FNV-1a: kernel object names allow no backslash after the namespace, so the path is hashed.
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const unsigned char c : text) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string name = "Local\\BurnDot-Jisu-";
+    for (int shift = 60; shift >= 0; shift -= 4) name += kHex[(hash >> shift) & 0xF];
+    return name;
+}
+
 std::filesystem::path read_saved_data_dir() {
     const auto file = pointer_file();
     if (file.empty()) return {};
@@ -107,17 +133,11 @@ bool write_saved_data_dir(const std::filesystem::path& dir, std::string& error) 
         error = "找不到程序路径，无法记住数据文件夹";
         return false;
     }
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    if (!output) {
+    const std::string text =
+        !portable_data_dir().empty() && dir == portable_data_dir() ? "portable\n" : path_to_utf8(dir) + "\n";
+    std::string write_error;
+    if (!write_file_atomic(file, text, write_error)) {
         error = "无法写入 " + path_to_utf8(file) + "。请选择可写入的程序目录，或使用便携模式。";
-        return false;
-    }
-    if (!portable_data_dir().empty() && dir == portable_data_dir())
-        output << "portable\n";
-    else
-        output << path_to_utf8(dir) << "\n";
-    if (!output) {
-        error = "无法写完数据文件夹指针文件";
         return false;
     }
     return true;
@@ -131,10 +151,8 @@ std::string language_for_locale(std::string_view locale_name) {
     return zh ? "zh" : "en";
 }
 
-Settings load_settings(const std::filesystem::path& data_dir, std::string_view default_language) {
+Settings load_settings(const std::filesystem::path& data_dir, std::string_view) {
     Settings settings;
-    const std::string fallback = default_language == "zh" ? "zh" : "en";
-    settings.language = fallback;
     if (data_dir.empty()) return settings;
     const auto file = data_dir / "settings.json";
     std::error_code error;
@@ -146,18 +164,19 @@ Settings load_settings(const std::filesystem::path& data_dir, std::string_view d
     YyDoc doc = parse_json(buffer.str());
     yyjson_val* root = doc.root();
     if (!root || !yyjson_is_obj(root)) return settings;
-    if (const char* language = jstr(root, "language")) settings.language = language;
     if (const char* mode = jstr(root, "costMode")) settings.cost_mode = mode;
     if (const char* zone = jstr(root, "timezone")) settings.timezone = zone;
     if (const char* week = jstr(root, "startOfWeek")) settings.start_of_week = week;
     if (auto x = jint_key(root, "ballX")) settings.ball_x = static_cast<int>(*x);
     if (auto y = jint_key(root, "ballY")) settings.ball_y = static_cast<int>(*y);
     if (yyjson_obj_get(root, "alwaysOnTop")) settings.always_on_top = jbool(root, "alwaysOnTop");
-    if (auto opacity = jint_key(root, "opacity")) {
-        int value = static_cast<int>(*opacity);
-        if (value < 40) value = 40;
-        if (value > 100) value = 100;
-        settings.opacity_percent = value;
+    // "opacity" (0.5.x and earlier) was the tucked ball only, and 100 was its default, not a choice: carry over
+    // a value below 100 and let an untouched 100 take the new idle default.
+    if (auto idle = jint_key(root, "idleOpacity")) {
+        settings.opacity_percent = std::clamp(static_cast<int>(*idle), 40, 100);
+    } else if (auto opacity = jint_key(root, "opacity")) {
+        const int value = std::clamp(static_cast<int>(*opacity), 40, 100);
+        if (value < 100) settings.opacity_percent = value;
     }
     if (const char* face = jstr(root, "ballFace")) settings.ball_face = face;
     if (auto sources = jint_key(root, "ballSources")) {
@@ -167,15 +186,17 @@ Settings load_settings(const std::filesystem::path& data_dir, std::string_view d
         settings.ball_sources = value;
     }
     if (yyjson_obj_get(root, "excludeCnHolidays")) settings.exclude_cn_holidays = jbool(root, "excludeCnHolidays");
+    if (const char* theme = jstr(root, "theme")) settings.theme = theme;
+    settings.theme = theme_choice_name(theme_choice_from_name(settings.theme));
+    if (const char* skin = jstr(root, "skin")) settings.skin = skin;
+    settings.skin = normalize_skin_setting(settings.skin);
     if (ball_face_from_name(settings.ball_face) == BallFace::TodayCost && settings.ball_face != "todayCost") {
         settings.ball_face = "todayCost";
     }
-    if (settings.language != "en" && settings.language != "zh") settings.language = fallback;
     CostMode mode;
     if (!cost_mode_from_name(settings.cost_mode, mode)) settings.cost_mode = "auto";
     int week = 0;
     if (!parse_week_start(settings.start_of_week, week)) settings.start_of_week = "monday";
-    settings.language = "zh";
     return settings;
 }
 
@@ -193,23 +214,22 @@ bool save_settings(const std::filesystem::path& data_dir, const Settings& settin
     yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val* root = yyjson_mut_obj(doc);
     yyjson_mut_doc_set_root(doc, root);
-    yyjson_mut_obj_add_strcpy(doc, root, "language", settings.language.c_str());
+    yyjson_mut_obj_add_str(doc, root, "language", "zh");
     yyjson_mut_obj_add_strcpy(doc, root, "costMode", settings.cost_mode.c_str());
     yyjson_mut_obj_add_strcpy(doc, root, "timezone", settings.timezone.c_str());
     yyjson_mut_obj_add_strcpy(doc, root, "startOfWeek", settings.start_of_week.c_str());
     if (settings.ball_x) yyjson_mut_obj_add_int(doc, root, "ballX", *settings.ball_x);
     if (settings.ball_y) yyjson_mut_obj_add_int(doc, root, "ballY", *settings.ball_y);
     yyjson_mut_obj_add_bool(doc, root, "alwaysOnTop", settings.always_on_top);
-    int opacity = settings.opacity_percent;
-    if (opacity < 40) opacity = 40;
-    if (opacity > 100) opacity = 100;
-    yyjson_mut_obj_add_int(doc, root, "opacity", opacity);
+    yyjson_mut_obj_add_int(doc, root, "idleOpacity", std::clamp(settings.opacity_percent, 40, 100));
     yyjson_mut_obj_add_strcpy(doc, root, "ballFace", ball_face_name(ball_face_from_name(settings.ball_face)));
     int sources = settings.ball_sources;
     if (sources < 0) sources = 0;
     if (sources > kAllSourceMask) sources = kAllSourceMask;
     yyjson_mut_obj_add_int(doc, root, "ballSources", sources);
     yyjson_mut_obj_add_bool(doc, root, "excludeCnHolidays", settings.exclude_cn_holidays);
+    yyjson_mut_obj_add_strcpy(doc, root, "theme", theme_choice_name(theme_choice_from_name(settings.theme)));
+    yyjson_mut_obj_add_strcpy(doc, root, "skin", normalize_skin_setting(settings.skin).c_str());
     size_t length = 0;
     char* written = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, &length);
     yyjson_mut_doc_free(doc);
@@ -217,16 +237,11 @@ bool save_settings(const std::filesystem::path& data_dir, const Settings& settin
         error = "无法编码设置";
         return false;
     }
-    const auto file = data_dir / "settings.json";
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        std::free(written);
-        error = "无法写入 settings.json";
-        return false;
-    }
-    output.write(written, static_cast<std::streamsize>(length));
+    const std::string_view text(written, length);
+    std::string write_error;
+    const bool saved = write_file_atomic(data_dir / "settings.json", text, write_error);
     std::free(written);
-    if (!output) {
+    if (!saved) {
         error = "无法完成 settings.json 的写入";
         return false;
     }

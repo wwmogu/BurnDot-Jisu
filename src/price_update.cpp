@@ -1,11 +1,14 @@
-#include "burndot/burndot.hpp"
+#include "burndot/paths.hpp"
+#include "burndot/price_update.hpp"
+#include "burndot/pricing.hpp"
+#include "jisu/product.hpp"
 
 #include "json_util.hpp"
 
-// The only network code in BurnDot. It runs only when the user asks to
-// update prices, and it only downloads a public price list over HTTPS.
+// The only network code in BurnDot, built as burndot_net rather than burndot_core.
+// It runs only when the user asks to update prices, and it only downloads a
+// public price list over HTTPS.
 
-#include <fstream>
 #include <string>
 
 #if defined(_WIN32)
@@ -63,41 +66,10 @@ bool store_price_snapshot(const std::filesystem::path& data_dir, std::string_vie
         error = "无法创建数据文件夹。";
         return false;
     }
-    const auto temp = data_dir / "prices.json.tmp";
-    const auto dest = data_dir / "prices.json";
-    const auto backup = data_dir / "prices.json.bak";
-    {
-        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            error = "无法写入价格表快照。";
-            return false;
-        }
-        output.write(body.data(), static_cast<std::streamsize>(body.size()));
-        if (!output) {
-            error = "无法完成价格表快照的写入。";
-            std::filesystem::remove(temp, fs_error);
-            return false;
-        }
-    }
-    std::filesystem::rename(temp, dest, fs_error);
-    if (!fs_error) return true;
-    // A failed replace must leave the previous prices.json in place.
-    std::filesystem::remove(backup, fs_error);
-    std::filesystem::rename(dest, backup, fs_error);
-    if (fs_error) {
-        std::filesystem::remove(temp, fs_error);
-        error = "无法替换 prices.json。";
+    if (!write_file_atomic(data_dir / "prices.json", body, error)) {
+        error = "无法保存价格表快照。";
         return false;
     }
-    std::filesystem::rename(temp, dest, fs_error);
-    if (fs_error) {
-        std::error_code restore;
-        std::filesystem::rename(backup, dest, restore);
-        std::filesystem::remove(temp, restore);
-        error = "无法替换 prices.json。";
-        return false;
-    }
-    std::filesystem::remove(backup, fs_error);
     return true;
 }
 
@@ -132,12 +104,15 @@ PriceUpdateResult update_prices(const std::filesystem::path& data_dir, std::stri
         result.message = "无法解析这个 https 价格表地址。";
         return result;
     }
-    HINTERNET session = WinHttpOpen(L"BurnDot price update", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET session = WinHttpOpen(L"BurnDot-Jisu price update", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!session) {
         result.message = "无法打开 WinHTTP。";
         return result;
     }
+    // WinHTTP waits forever for name resolution by default; a stuck DNS lookup must fail instead.
+    // Resolve, connect, send, receive, in milliseconds.
+    WinHttpSetTimeouts(session, 15000, 15000, 30000, 30000);
     HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0);
     HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
                                                      WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
@@ -203,7 +178,7 @@ PriceUpdateResult update_prices(const std::filesystem::path& data_dir, std::stri
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
 #endif
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
-    const std::string user_agent = std::string("BurnDot/") + kVersion + " price-snapshot";
+    const std::string user_agent = std::string("BurnDot-Jisu/") + jisu::kProductVersion + " price-snapshot";
     curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent.c_str());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_body);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
@@ -214,11 +189,11 @@ PriceUpdateResult update_prices(const std::filesystem::path& data_dir, std::stri
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(curl);
     if (code != CURLE_OK) {
-        result.message = std::string("Price download failed: ") + curl_easy_strerror(code);
+        result.message = std::string("价格表下载失败：") + curl_easy_strerror(code);
         return result;
     }
     if (status != 200) {
-        result.message = "Price server returned HTTP " + std::to_string(status);
+        result.message = "价格表服务器返回 HTTP " + std::to_string(status);
         return result;
     }
 #endif
@@ -229,7 +204,7 @@ PriceUpdateResult update_prices(const std::filesystem::path& data_dir, std::stri
     const auto dest = data_dir / "prices.json";
     result.ok = true;
     result.written = dest;
-    result.message = "Saved " + std::to_string(body.size()) + " bytes to " + path_to_utf8(dest);
+    result.message = "已保存 " + std::to_string(body.size()) + " 字节到 " + path_to_utf8(dest);
     return result;
 }
 

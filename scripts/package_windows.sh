@@ -10,8 +10,10 @@ cmake --build build-mingw --parallel
 mkdir -p dist/burndot-jisu
 cp build-mingw/burndot-jisu.exe dist/burndot-jisu/burndot-jisu.exe
 cp build-mingw/burndot-jisu-cli.exe dist/burndot-jisu/burndot-jisu-cli.exe
-cp README.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md dist/burndot-jisu/
-name="BurnDot-Jisu-0.5.1-jisu1-windows-x64"
+cp README.md README_CN.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md dist/burndot-jisu/
+version=$(sed -n 's/.*kProductVersion = "\([^"]*\)".*/\1/p' include/jisu/product.hpp)
+test -n "$version"
+name="BurnDot-Jisu-$version-windows-x64"
 rm -f "dist/$name.zip"
 ( cd dist/burndot-jisu && zip -r -X "../$name.zip" . )
 rm -rf dist/burndot-jisu

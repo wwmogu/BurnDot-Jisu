@@ -1,0 +1,64 @@
+BurnDot 极速版诊断
+主目录: <HOME>
+最近文件的时间下限: 无（完整扫描）
+写入: 无
+
+Claude
+  文件 1  未打开 0  最近 1  更早 0  字节 518
+  发现 <time> ms  解析 <time> ms
+  行 1  令牌 1380
+  最近一条 2026-12-02T08:00:00.000Z
+  已搜索 <HOME>/.config/claude/projects  （不存在）  文件 0
+  已搜索 <HOME>/.claude/projects  存在  文件 1
+  状态 正常
+
+Codex
+  文件 1  未打开 0  最近 1  更早 0  字节 192
+  发现 <time> ms  解析 <time> ms
+  行 1  令牌 900
+  最近一条 2026-12-01T09:00:00.000Z
+  已搜索 <HOME>/.codex  存在  文件 1
+  状态 正常
+
+Grok
+  文件 1  未打开 0  最近 1  更早 0  字节 268
+  发现 <time> ms  解析 <time> ms
+  行 1  令牌 590
+  最近一条 2026-11-29T10:00:00.000Z
+  已搜索 <HOME>/.grok/sessions  存在  文件 1
+  状态 正常
+
+Pi
+  文件 1  未打开 0  最近 1  更早 0  字节 203
+  发现 <time> ms  解析 <time> ms
+  行 1  令牌 75
+  最近一条 2026-12-02T11:00:00.000Z
+  已搜索 <HOME>/.pi/agent/sessions  存在  文件 1
+  状态 正常
+
+DeepSeek
+  文件 1  未打开 0  最近 1  更早 0  字节 319
+  发现 <time> ms  解析 <time> ms
+  行 1  令牌 975
+  最近一条 2026-11-30T00:00:00.000Z
+  已搜索 <HOME>/.dsh/sessions  存在  文件 1
+  状态 正常
+
+Antigravity
+  文件 1  未打开 0  最近 1  更早 0  字节 401
+  发现 <time> ms  解析 <time> ms
+  行 1  令牌 2050
+  最近一条 2026-12-01T10:00:02.000Z
+  已搜索 <HOME>/.gemini/antigravity/brain  存在  文件 1
+  已搜索 <HOME>/.gemini/antigravity-cli/brain  （不存在）  文件 0
+  已搜索 <HOME>/.gemini/antigravity-ide/brain  （不存在）  文件 0
+  已搜索 <HOME>/.gemini/antigravity-insiders/brain  （不存在）  文件 0
+  已搜索 <HOME>/.gemini/antigravity-backup/brain  （不存在）  文件 0
+  状态 正常
+
+没有价格的模型
+  acme-unpriced
+
+警告 1
+  <HOME>/.pi/agent/sessions/acme/alice.jsonl: Line 3: Torn last line was skipped
+合计 <time> ms

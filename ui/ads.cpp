@@ -432,7 +432,7 @@ void AdChrome::paint_ticker(ID2D1RenderTarget& rt, IDWriteTextFormat* font) {
         }
     }
     ID2D1SolidColorBrush* brush = nullptr;
-    if (FAILED(rt.CreateSolidColorBrush(D2D1::ColorF(theme::adapt(theme::muted)), &brush))) return;
+    if (FAILED(rt.CreateSolidColorBrush(D2D1::ColorF(theme::color(Role::InkMuted)), &brush))) return;
     const std::wstring badge = text("adBadge");
     const D2D1_RECT_F badge_box{x, y, x + kTickerBadgeDip, y + h};
     rt.DrawText(badge.c_str(), static_cast<UINT32>(badge.size()), font, badge_box, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);

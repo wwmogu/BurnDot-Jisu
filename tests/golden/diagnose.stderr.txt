@@ -1,0 +1,14 @@
+正在扫描日志。--no-cache 会读取每一个选中的文件。本命令不会写入。
+正在查找 claude
+正在查找 claude 文件 1 未打开 0
+正在查找 codex
+正在查找 codex 文件 1 未打开 0
+正在查找 grok
+正在查找 grok 文件 1 未打开 0
+正在查找 pi
+正在查找 pi 文件 1 未打开 0
+正在查找 dsh
+正在查找 dsh 文件 1 未打开 0
+正在查找 antigravity
+正在查找 antigravity 文件 1 未打开 0
+正在解析 6/6

@@ -1,4 +1,14 @@
-#include "burndot/burndot.hpp"
+#include "cli.hpp"
+
+#include "burndot/diagnose.hpp"
+#include "burndot/discover.hpp"
+#include "burndot/paths.hpp"
+#include "burndot/price_update.hpp"
+#include "burndot/report.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
+#include "burndot/version.hpp"
 #include "jisu/product.hpp"
 
 #include <chrono>
@@ -47,17 +57,19 @@ struct Args {
     std::vector<std::filesystem::path> grok;
     std::vector<std::filesystem::path> pi;
     std::vector<std::filesystem::path> dsh;
+    std::vector<std::filesystem::path> antigravity;
     bool claude_set = false;
     bool codex_set = false;
     bool grok_set = false;
     bool pi_set = false;
     bool dsh_set = false;
+    bool antigravity_set = false;
     bool exclude_cn_holidays = false;
 };
 
 void print_help() {
     std::cout << jisu::kProductName << " " << jisu::kProductVersion
-              << "\n这是 BurnDot 的讽刺改编版（非官方）。读取本机 Claude Code、Codex、Grok Build、Pi 和 DeepSeek Harness\n"
+              << "\n这是 BurnDot 的讽刺改编版（非官方）。读取本机 Claude Code、Codex、Grok Build、Pi、DeepSeek Harness 和 Antigravity\n"
                  "日志，统计 Token 用量和估计费用。不会上传用量。只有在你主动使用 --update-prices 时才会访问网络。\n"
                  "本版为纯中文界面，并带有全部写死在程序里的假广告，可随时关闭。\n"
                  "\n"
@@ -74,7 +86,7 @@ void print_help() {
                  "  --report all|daily|weekly|monthly|session\n"
                  "  --mode auto|calculate|display\n"
                  "                             auto：Claude、Grok 和 Pi 优先用日志里的费用；\n"
-                 "                             Codex 用离线价格表。DeepSeek Harness 按高峰价估计（可能与账单不同）\n"
+                 "                             Codex 和 Antigravity 用离线价格表。DeepSeek Harness 按高峰价估计（可能与账单不同）\n"
                  "  --exclude-cn-holidays      中国法定节假日按非高峰计价\n"
                  "  --timezone ZONE            local、UTC、UTC+8、UTC+09:30，或任意 IANA 名称\n"
                  "  --start-of-week DAY        monday（默认）到 sunday\n"
@@ -94,6 +106,7 @@ void print_help() {
                  "  --grok PATH                读取这个 Grok 主目录（可重复）\n"
                  "  --pi PATH                  读取这个 Pi sessions 目录（可重复）\n"
                  "  --dsh PATH                 读取这个 DeepSeek Harness 主目录（可重复）\n"
+                 "  --antigravity PATH         读取这个 Antigravity 存储或 brain 目录（可重复）\n"
                  "  --diagnose                 打印主目录、各日志文件夹是否存在、文件数量和扫描耗时。\n"
                  "                             不写入，也不访问网络。\n"
                  "  --update-prices            把价格表下载到数据文件夹\n"
@@ -103,6 +116,9 @@ void print_help() {
                  "\n"
                  "未指定路径时，日志来自 CLAUDE_CONFIG_DIR 或默认的 Claude projects 目录、CODEX_HOME 或 ~/.codex、\n"
                  "GROK_HOME 或 ~/.grok、PI_CODING_AGENT_SESSION_DIR 或 ~/.pi/agent/sessions，以及 DSH_HOME 或 ~/.dsh。\n"
+                 "Antigravity 使用 ANTIGRAVITY_DATA_DIR 或 ~/.gemini 下的本地存储。\n"
+                 "未指定数据目录时，命令行优先使用 BURNDOT_JISU_DATA_DIR，再使用已保存的目录。\n"
+                 "悬浮球只使用设置中选择的数据目录。\n"
                  "凭据、cookie 和认证文件永远不会被打开。\n";
 }
 
@@ -157,7 +173,7 @@ std::filesystem::path home_dir() {
 
 }  // namespace
 
-int burndot_main(int argc, char** argv) {
+int burndot_main(int argc, char** argv, std::optional<std::int64_t> now_ms, int parse_threads) {
     Args args;
     for (int i = 1; i < argc; ++i) {
         const std::string flag = argv[i];
@@ -226,6 +242,11 @@ int burndot_main(int argc, char** argv) {
             if (!take_value(argc, argv, i, path, "--dsh")) return 1;
             args.dsh.push_back(burndot::path_from_utf8(path));
             args.dsh_set = true;
+        } else if (flag == "--antigravity") {
+            std::string path;
+            if (!take_value(argc, argv, i, path, "--antigravity")) return 1;
+            args.antigravity.push_back(burndot::path_from_utf8(path));
+            args.antigravity_set = true;
         } else if (flag == "--exclude-cn-holidays") {
             args.exclude_cn_holidays = true;
         } else {
@@ -264,29 +285,26 @@ int burndot_main(int argc, char** argv) {
             return 2;
         }
         burndot::LoadOptions load;
+        load.parse_threads = parse_threads;
         load.discover.home = home_dir();
-        load.discover.claude_config_dir_env = env_utf8("CLAUDE_CONFIG_DIR");
-        load.discover.codex_home_env = env_utf8("CODEX_HOME");
-        load.discover.grok_home_env = env_utf8("GROK_HOME");
-        load.discover.pi_session_dir_env = env_utf8("PI_CODING_AGENT_SESSION_DIR");
-        load.discover.pi_agent_dir_env = env_utf8("PI_CODING_AGENT_DIR");
-        load.discover.pi_agent_alias_env = env_utf8("PI_AGENT_DIR");
-        load.discover.dsh_home_env = env_utf8("DSH_HOME");
-        load.discover.claude_roots = args.claude;
-        load.discover.codex_roots = args.codex;
-        load.discover.grok_roots = args.grok;
-        load.discover.pi_roots = args.pi;
-        load.discover.dsh_roots = args.dsh;
-        const bool named_source = args.claude_set || args.codex_set || args.grok_set || args.pi_set || args.dsh_set;
-        load.discover.load_claude = !named_source || args.claude_set;
-        load.discover.load_codex = !named_source || args.codex_set;
-        load.discover.load_grok = !named_source || args.grok_set;
-        load.discover.load_pi = !named_source || args.pi_set;
-        load.discover.load_dsh = !named_source || args.dsh_set;
+        burndot::read_source_env(load.discover, env_utf8);
+        load.discover.roots_of(burndot::Source::Claude) = args.claude;
+        load.discover.roots_of(burndot::Source::Codex) = args.codex;
+        load.discover.roots_of(burndot::Source::Grok) = args.grok;
+        load.discover.roots_of(burndot::Source::Pi) = args.pi;
+        load.discover.roots_of(burndot::Source::Dsh) = args.dsh;
+        load.discover.roots_of(burndot::Source::Antigravity) = args.antigravity;
+        const bool named_source =
+            args.claude_set || args.codex_set || args.grok_set || args.pi_set || args.dsh_set || args.antigravity_set;
+        load.discover.set_loaded(burndot::Source::Claude, !named_source || args.claude_set);
+        load.discover.set_loaded(burndot::Source::Codex, !named_source || args.codex_set);
+        load.discover.set_loaded(burndot::Source::Grok, !named_source || args.grok_set);
+        load.discover.set_loaded(burndot::Source::Pi, !named_source || args.pi_set);
+        load.discover.set_loaded(burndot::Source::Dsh, !named_source || args.dsh_set);
+        load.discover.set_loaded(burndot::Source::Antigravity, !named_source || args.antigravity_set);
         load.data_dir = data_dir;
         load.use_cache = !args.no_cache && !data_dir.empty();
         load.write_cache = false;
-        load.language = args.language;
         std::mutex status_mu;
         auto say = [&](std::string_view line) {
             std::lock_guard<std::mutex> lock(status_mu);
@@ -360,25 +378,23 @@ int burndot_main(int argc, char** argv) {
     }
 
     burndot::LoadOptions load;
+    load.parse_threads = parse_threads;
     load.discover.home = home_dir();
-    load.discover.claude_config_dir_env = env_utf8("CLAUDE_CONFIG_DIR");
-    load.discover.codex_home_env = env_utf8("CODEX_HOME");
-    load.discover.grok_home_env = env_utf8("GROK_HOME");
-    load.discover.pi_session_dir_env = env_utf8("PI_CODING_AGENT_SESSION_DIR");
-    load.discover.pi_agent_dir_env = env_utf8("PI_CODING_AGENT_DIR");
-    load.discover.pi_agent_alias_env = env_utf8("PI_AGENT_DIR");
-    load.discover.dsh_home_env = env_utf8("DSH_HOME");
-    load.discover.claude_roots = args.claude;
-    load.discover.codex_roots = args.codex;
-    load.discover.grok_roots = args.grok;
-    load.discover.pi_roots = args.pi;
-    load.discover.dsh_roots = args.dsh;
-    const bool named_source = args.claude_set || args.codex_set || args.grok_set || args.pi_set || args.dsh_set;
-    load.discover.load_claude = !named_source || args.claude_set;
-    load.discover.load_codex = !named_source || args.codex_set;
-    load.discover.load_grok = !named_source || args.grok_set;
-    load.discover.load_pi = !named_source || args.pi_set;
-    load.discover.load_dsh = !named_source || args.dsh_set;
+    burndot::read_source_env(load.discover, env_utf8);
+    load.discover.roots_of(burndot::Source::Claude) = args.claude;
+    load.discover.roots_of(burndot::Source::Codex) = args.codex;
+    load.discover.roots_of(burndot::Source::Grok) = args.grok;
+    load.discover.roots_of(burndot::Source::Pi) = args.pi;
+    load.discover.roots_of(burndot::Source::Dsh) = args.dsh;
+    load.discover.roots_of(burndot::Source::Antigravity) = args.antigravity;
+    const bool named_source =
+        args.claude_set || args.codex_set || args.grok_set || args.pi_set || args.dsh_set || args.antigravity_set;
+    load.discover.set_loaded(burndot::Source::Claude, !named_source || args.claude_set);
+    load.discover.set_loaded(burndot::Source::Codex, !named_source || args.codex_set);
+    load.discover.set_loaded(burndot::Source::Grok, !named_source || args.grok_set);
+    load.discover.set_loaded(burndot::Source::Pi, !named_source || args.pi_set);
+    load.discover.set_loaded(burndot::Source::Dsh, !named_source || args.dsh_set);
+    load.discover.set_loaded(burndot::Source::Antigravity, !named_source || args.antigravity_set);
     load.data_dir = data_dir;
     load.use_cache = !args.no_cache && !data_dir.empty();
 
@@ -420,10 +436,11 @@ int burndot_main(int argc, char** argv) {
         report.notes.push_back(text);
         if (!args.json) std::cerr << "警告：" << text << "\n";
     }
-    const auto now =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    burndot::Summary summary = burndot::summarize_current(loaded.records, loaded.prices, options, now);
+    if (!now_ms) {
+        const auto elapsed = std::chrono::system_clock::now().time_since_epoch();
+        now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    }
+    burndot::Summary summary = burndot::summarize_current(loaded.records, loaded.prices, options, *now_ms);
     summary.notes = report.notes;
     if (args.json) {
         std::cout << burndot::report_to_json(report, args.section == "all" ? &summary : nullptr, options);

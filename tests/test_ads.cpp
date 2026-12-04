@@ -339,7 +339,7 @@ TEST(ticker_reduced_motion_does_not_scroll) {
 
 TEST(product_version_is_the_fork_label) {
     CHECK_EQ(std::string(jisu::kProductName), "BurnDot 极速版");
-    CHECK_EQ(std::string(jisu::kProductVersion), "0.5.1-jisu1");
+    CHECK_EQ(std::string(jisu::kProductVersion), "0.6.0-jisu1");
 }
 
 TEST(coupon_rounds_have_a_solution_and_accept_any_exact_basket) {

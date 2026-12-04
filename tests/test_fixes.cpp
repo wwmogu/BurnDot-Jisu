@@ -1,10 +1,23 @@
 #include "test_runner.hpp"
 
-#include "burndot/burndot.hpp"
+#include "burndot/ball_readout.hpp"
+#include "burndot/diagnose.hpp"
+#include "burndot/discover.hpp"
+#include "burndot/parse.hpp"
+#include "burndot/paths.hpp"
+#include "burndot/pricing.hpp"
+#include "burndot/record.hpp"
+#include "burndot/report.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/settings.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
+#include "burndot/version.hpp"
 
 #include "zstd.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -202,6 +215,19 @@ TEST(the_window_executable_does_not_run_commands) {
     CHECK(hint.size() >= 2 && hint[hint.size() - 2] == '\r');
 }
 
+TEST(one_instance_per_program_folder) {
+    const std::string name = burndot::single_instance_name("C:\\Tools\\BurnDot");
+    CHECK_EQ(name.rfind("Local\\BurnDot-Jisu-", 0), 0u);
+    CHECK_EQ(name.size(), std::string("Local\\BurnDot-Jisu-").size() + 16);
+    CHECK_EQ(name.find('\\', 6), std::string::npos);
+    // The same folder, written another way, shares the name.
+    CHECK_EQ(burndot::single_instance_name("c:/tools/burndot/"), name);
+    CHECK_EQ(burndot::single_instance_name("C:\\TOOLS\\BurnDot\\"), name);
+    // Another folder (a second copy, a worktree build) gets its own name.
+    CHECK(burndot::single_instance_name("C:\\Tools\\BurnDot2") != name);
+    CHECK(burndot::single_instance_name("D:\\Tools\\BurnDot") != name);
+}
+
 TEST(diagnose_reports_rows_tokens_and_the_latest_timestamp) {
     auto root = scratch("diagnose");
     const char* line =
@@ -211,11 +237,11 @@ TEST(diagnose_reports_rows_tokens_and_the_latest_timestamp) {
         "\"usage\":{\"input\":5,\"output\":1,\"cost\":{\"total\":0}}}}\n";
     write_file(root / "sessions" / "chat.jsonl", line);
     burndot::LoadOptions options;
-    options.discover.pi_roots = {root / "sessions"};
-    options.discover.load_claude = false;
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
-    options.discover.load_dsh = false;
+    options.discover.roots_of(burndot::Source::Pi) = {root / "sessions"};
+    options.discover.set_loaded(burndot::Source::Claude, false);
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
     options.use_cache = false;
     options.parse_threads = 1;
     auto loaded = burndot::load_usage(options);
@@ -254,11 +280,11 @@ TEST(growing_pi_and_dsh_logs_match_a_full_scan) {
     options.data_dir = root / "data";
     options.use_cache = true;
     options.parse_threads = 1;
-    options.discover.pi_roots = {root / "pi"};
-    options.discover.dsh_roots = {root / "dsh"};
-    options.discover.load_claude = false;
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
+    options.discover.roots_of(burndot::Source::Pi) = {root / "pi"};
+    options.discover.roots_of(burndot::Source::Dsh) = {root / "dsh"};
+    options.discover.set_loaded(burndot::Source::Claude, false);
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
     auto first = burndot::load_usage(options);
     CHECK_EQ(first.records.size(), 2u);
 
@@ -491,11 +517,11 @@ TEST(sequence_and_generation_keep_wide_integers) {
                "{\"type\":\"assistant/message\",\"seq\":1,\"time\":1717200000000,\"data\":{\"turn\":1,\"step\":1,"
                "\"usage\":{\"inputTokens\":42,\"outputTokens\":1}}}\n");
     burndot::DiscoverOptions discover;
-    discover.dsh_roots = {root};
-    discover.load_claude = false;
-    discover.load_codex = false;
-    discover.load_grok = false;
-    discover.load_pi = false;
+    discover.roots_of(burndot::Source::Dsh) = {root};
+    discover.set_loaded(burndot::Source::Claude, false);
+    discover.set_loaded(burndot::Source::Codex, false);
+    discover.set_loaded(burndot::Source::Grok, false);
+    discover.set_loaded(burndot::Source::Pi, false);
     auto found = burndot::discover_logs(discover);
     CHECK_EQ(found.files.size(), 1u);
     CHECK(found.files[0].path.filename() == "session.v2147483648.jsonl");
@@ -527,11 +553,11 @@ TEST(configured_paths_keep_spaces_and_json_lines_must_be_consumed) {
                "{\"type\":\"assistant/message\",\"seq\":1,\"time\":1717200000000,\"data\":{\"turn\":1,\"step\":1,"
                "\"usage\":{\"inputTokens\":5,\"outputTokens\":1}}}\n");
     burndot::DiscoverOptions discover;
-    discover.dsh_home_env = std::string(" ") + home.string() + " ";
-    discover.load_claude = false;
-    discover.load_codex = false;
-    discover.load_grok = false;
-    discover.load_pi = false;
+    discover.env_of(burndot::Source::Dsh, 0) = std::string(" ") + home.string() + " ";
+    discover.set_loaded(burndot::Source::Claude, false);
+    discover.set_loaded(burndot::Source::Codex, false);
+    discover.set_loaded(burndot::Source::Grok, false);
+    discover.set_loaded(burndot::Source::Pi, false);
     auto found = burndot::discover_logs(discover);
     CHECK_EQ(found.files.size(), 1u);
     CHECK(found.files[0].path.string().find("Jane Doe") != std::string::npos);
@@ -555,27 +581,6 @@ TEST(configured_paths_keep_spaces_and_json_lines_must_be_consumed) {
     std::filesystem::remove_all(root);
 }
 
-TEST(a_bad_price_payload_does_not_replace_a_working_snapshot) {
-    auto root = scratch("prices");
-    const char* good = "{\"gpt-test\":{\"input_cost_per_token\":1,\"output_cost_per_token\":1}}";
-    std::string error;
-    CHECK(burndot::store_price_snapshot(root, good, error));
-    const auto path = root / "prices.json";
-    std::ifstream before(path);
-    std::string original((std::istreambuf_iterator<char>(before)), std::istreambuf_iterator<char>());
-    before.close();
-    CHECK(!burndot::price_snapshot_usable("{\"error\":\"temporarily unavailable\"}", error));
-    CHECK(!burndot::store_price_snapshot(root, "{\"error\":\"temporarily unavailable\"}", error));
-    std::ifstream after(path);
-    std::string kept((std::istreambuf_iterator<char>(after)), std::istreambuf_iterator<char>());
-    after.close();
-    CHECK_EQ(kept, original);
-    burndot::PriceTable prices;
-    CHECK(prices.load_file(path, error));
-    CHECK(prices.size() >= 1);
-    std::filesystem::remove_all(root);
-}
-
 TEST(listed_logs_that_are_not_opened_are_counted) {
     auto root = scratch("not-opened");
     const auto session = root / "dsh" / "sessions" / "proj" / "session-a";
@@ -583,11 +588,11 @@ TEST(listed_logs_that_are_not_opened_are_counted) {
     write_file(session / "session.v2.jsonl", "{\"type\":\"session\",\"id\":\"a\"}\n");
     write_file(root / "dsh" / "sessions" / "proj" / "session-empty" / "notes.txt", "x");
     burndot::DiscoverOptions dsh;
-    dsh.dsh_roots = {root / "dsh"};
-    dsh.load_claude = false;
-    dsh.load_codex = false;
-    dsh.load_grok = false;
-    dsh.load_pi = false;
+    dsh.roots_of(burndot::Source::Dsh) = {root / "dsh"};
+    dsh.set_loaded(burndot::Source::Claude, false);
+    dsh.set_loaded(burndot::Source::Codex, false);
+    dsh.set_loaded(burndot::Source::Grok, false);
+    dsh.set_loaded(burndot::Source::Pi, false);
     auto found = burndot::discover_logs(dsh);
     CHECK_EQ(found.files.size(), 1u);
     CHECK_EQ(found.files[0].path.filename().string(), "session.v2.jsonl");
@@ -596,12 +601,12 @@ TEST(listed_logs_that_are_not_opened_are_counted) {
     write_file(root / "codex" / "sessions" / "2026" / "rollout.jsonl", "{}\n");
     write_file(root / "codex" / "archived_sessions" / "2026" / "rollout.jsonl", "{}\n");
     burndot::DiscoverOptions codex;
-    codex.codex_roots = {root / "codex"};
-    codex.load_claude = false;
-    codex.load_codex = true;
-    codex.load_grok = false;
-    codex.load_pi = false;
-    codex.load_dsh = false;
+    codex.roots_of(burndot::Source::Codex) = {root / "codex"};
+    codex.set_loaded(burndot::Source::Claude, false);
+    codex.set_loaded(burndot::Source::Codex, true);
+    codex.set_loaded(burndot::Source::Grok, false);
+    codex.set_loaded(burndot::Source::Pi, false);
+    codex.set_loaded(burndot::Source::Dsh, false);
     auto rolled = burndot::discover_logs(codex);
     CHECK_EQ(rolled.files.size(), 1u);
     CHECK_EQ(rolled.not_opened[static_cast<int>(burndot::Source::Codex)], 1);
@@ -616,11 +621,11 @@ TEST(a_read_only_cache_is_not_replaced) {
         "\"usage\":{\"input\":5,\"output\":1,\"cost\":{\"total\":0}}}}\n";
     write_file(root / "sessions" / "chat.jsonl", line);
     burndot::LoadOptions options;
-    options.discover.pi_roots = {root / "sessions"};
-    options.discover.load_claude = false;
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
-    options.discover.load_dsh = false;
+    options.discover.roots_of(burndot::Source::Pi) = {root / "sessions"};
+    options.discover.set_loaded(burndot::Source::Claude, false);
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
     options.data_dir = root / "data";
     options.use_cache = true;
     options.write_cache = true;
@@ -642,7 +647,7 @@ TEST(a_read_only_cache_is_not_replaced) {
 
     auto bare = scratch("cache-ro-bare");
     write_file(bare / "sessions" / "chat.jsonl", line);
-    options.discover.pi_roots = {bare / "sessions"};
+    options.discover.roots_of(burndot::Source::Pi) = {bare / "sessions"};
     options.data_dir = bare / "data";
     options.use_cache = true;
     options.write_cache = false;
@@ -688,11 +693,11 @@ TEST(credential_words_in_project_folders_do_not_hide_logs) {
     write_file(projects / "-home-alice-acme" / "cookies.jsonl", claude_line("d", 1000, 500));
     write_file(projects / "-home-alice-acme" / "credentials.json", "{}");
     burndot::LoadOptions options;
-    options.discover.claude_roots = {root / ".claude"};
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
-    options.discover.load_pi = false;
-    options.discover.load_dsh = false;
+    options.discover.roots_of(burndot::Source::Claude) = {root / ".claude"};
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Pi, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
     auto loaded = burndot::load_usage(options);
     CHECK_EQ(loaded.records.size(), 3u);
     CHECK_EQ(token_sum(loaded.records), 4500);
@@ -721,11 +726,11 @@ TEST(non_ascii_folders_scan_and_reload_from_the_cache) {
     const auto log = base / ".claude" / "projects" / burndot::path_from_utf8(project) / "s.jsonl";
     write_file(log, claude_line("a", 1000, 500));
     burndot::LoadOptions options;
-    options.discover.claude_roots = {base / ".claude"};
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
-    options.discover.load_pi = false;
-    options.discover.load_dsh = false;
+    options.discover.roots_of(burndot::Source::Claude) = {base / ".claude"};
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Pi, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
     options.data_dir = base / "data";
     options.use_cache = true;
     options.write_cache = true;
@@ -770,11 +775,11 @@ TEST(a_log_path_longer_than_max_path_is_read) {
 #endif
     write_file(made, claude_line("a", 1000, 500));
     burndot::LoadOptions options;
-    options.discover.claude_roots = {root / ".claude"};
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
-    options.discover.load_pi = false;
-    options.discover.load_dsh = false;
+    options.discover.roots_of(burndot::Source::Claude) = {root / ".claude"};
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Pi, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
     auto loaded = burndot::load_usage(options);
     CHECK(loaded.warnings.empty());
     CHECK_EQ(loaded.records.size(), 1u);
@@ -839,4 +844,200 @@ TEST(codex_sub_agent_without_copied_usage_is_not_flagged) {
     kept = burndot::dedup_codex(std::move(records), warnings);
     CHECK_EQ(kept.size(), 4u);
     CHECK_EQ(warnings.size(), 1u);
+}
+
+namespace {
+
+std::string read_all(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+}  // namespace
+
+TEST(atomic_write_replaces_whole_file_and_leaves_no_temp) {
+    auto root = scratch("atomic");
+    const auto file = root / "settings.json";
+    write_file(file, "old content that is longer than the new one\n");
+    write_file(root / "settings.json.tmp", "stale temp from an earlier crash");
+    std::string error;
+    CHECK(burndot::write_file_atomic(file, "new\n", error));
+    CHECK_EQ(read_all(file), "new\n");
+    CHECK(!std::filesystem::exists(root / "settings.json.tmp"));
+    CHECK(burndot::write_file_atomic(file, "", error));
+    CHECK_EQ(read_all(file), "");
+    std::filesystem::remove_all(root);
+}
+
+TEST(atomic_write_failure_keeps_the_old_file) {
+    auto root = scratch("atomic-fail");
+    // The target is a non-empty directory, so the rename must fail and nothing may change.
+    const auto blocked = root / "usage-cache.json";
+    write_file(blocked / "keep.txt", "keep");
+    std::string error;
+    CHECK(!burndot::write_file_atomic(blocked, "new", error));
+    CHECK(!error.empty());
+    CHECK_EQ(read_all(blocked / "keep.txt"), "keep");
+    CHECK(!std::filesystem::exists(root / "usage-cache.json.tmp"));
+    error.clear();
+    CHECK(!burndot::write_file_atomic(root / "missing" / "settings.json", "new", error));
+    CHECK(!error.empty());
+    std::filesystem::remove_all(root);
+}
+
+TEST(save_settings_writes_through_a_temp_file) {
+    auto root = scratch("atomic-settings");
+    burndot::Settings settings;
+    settings.language = "zh";
+    std::string error;
+    CHECK(burndot::save_settings(root, settings, error));
+    CHECK(!std::filesystem::exists(root / "settings.json.tmp"));
+    CHECK_EQ(burndot::load_settings(root).language, "zh");
+    std::filesystem::remove_all(root);
+}
+
+TEST(plain_log_over_512mb_is_skipped_with_a_warning) {
+    auto root = scratch("huge-log");
+    const auto path = root / "huge.jsonl";
+    write_file(path, "");
+    // resize_file makes a sparse file on Linux, so the test does not write 512 MB.
+    std::filesystem::resize_file(path, 512ull * 1024ull * 1024ull + 1);
+    burndot::LogFile file;
+    file.path = path;
+    file.source = burndot::Source::Claude;
+    auto parsed = burndot::parse_log_file(file, 0);
+    CHECK(parsed.records.empty());
+    CHECK_EQ(parsed.warnings.size(), 1u);
+    if (!parsed.warnings.empty()) {
+        const auto& warning = parsed.warnings[0];
+        CHECK(warning.message.find("larger than 512MB") != std::string::npos);
+        CHECK(warning.kind == burndot::WarningKind::Skipped);
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST(a_log_that_could_not_be_read_is_retried_not_cached) {
+    auto root = scratch("unread-retry");
+    const auto projects = root / ".claude" / "projects" / "-home-alice-acme";
+    write_file(projects / "small.jsonl", claude_line("s", 10, 5));
+    const auto huge = projects / "huge.jsonl";
+    write_file(huge, claude_line("a", 1000, 500));
+    // 512 MB + 1 byte ending in a newline, so a later tail read would start on a line boundary.
+    std::filesystem::resize_file(huge, 512ull * 1024ull * 1024ull);
+    {
+        std::ofstream append(huge, std::ios::binary | std::ios::app);
+        append << "\n";
+    }
+    burndot::LoadOptions options;
+    options.discover.roots_of(burndot::Source::Claude) = {root / ".claude"};
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Pi, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
+    options.data_dir = root / "data";
+    auto first = burndot::load_usage(options);
+    CHECK_EQ(first.records.size(), 1u);
+    CHECK(first.scan.wrote_cache);
+    std::string cache;
+    {
+        // Closed before the next scan: Windows cannot replace or delete a file that is still open.
+        std::ifstream cache_in(root / "data" / "usage-cache.json", std::ios::binary);
+        cache.assign(std::istreambuf_iterator<char>(cache_in), std::istreambuf_iterator<char>());
+    }
+    CHECK(cache.find("small.jsonl") != std::string::npos);
+    CHECK(cache.find("huge.jsonl") == std::string::npos);
+
+    // The skipped log grows. It must be read in full again (and skipped again), never tail-read.
+    {
+        std::ofstream append(huge, std::ios::binary | std::ios::app);
+        append << claude_line("b", 1000, 500);
+    }
+    auto second = burndot::load_usage(options);
+    CHECK_EQ(second.records.size(), 1u);
+    CHECK_EQ(token_sum(second.records), 15);
+    bool skipped = false;
+    for (const auto& warning : second.warnings) {
+        if (warning.path.find("huge.jsonl") != std::string::npos) skipped = true;
+    }
+    CHECK(skipped);
+
+    // Once the log is readable, every row in it is counted.
+    std::filesystem::resize_file(huge, 0);
+    write_file(huge, claude_line("a", 1000, 500) + claude_line("b", 1000, 500));
+    auto third = burndot::load_usage(options);
+    CHECK_EQ(third.records.size(), 3u);
+    CHECK_EQ(token_sum(third.records), 3015);
+    std::filesystem::remove_all(root);
+}
+
+TEST(the_done_snapshot_carries_the_finished_rows) {
+    auto root = scratch("done-snapshot");
+    const auto projects = root / ".claude" / "projects" / "-home-alice-acme";
+    write_file(projects / "a.jsonl", claude_line("a", 10, 5) + claude_line("b", 20, 5));
+    burndot::LoadOptions options;
+    options.discover.roots_of(burndot::Source::Claude) = {root / ".claude"};
+    for (auto source : {burndot::Source::Codex, burndot::Source::Grok, burndot::Source::Pi, burndot::Source::Dsh})
+        options.discover.set_loaded(source, false);
+    int done_snapshots = 0;
+    std::size_t done_rows = 0;
+    std::int64_t done_tokens = 0;
+    options.on_snapshot = [&](const std::vector<burndot::UsageRecord>& rows, const burndot::PriceTable&,
+                              const burndot::ScanStats&, burndot::ScanUpdate update) {
+        if (!update.done) return;
+        ++done_snapshots;
+        done_rows = rows.size();
+        done_tokens = token_sum(rows);
+    };
+    const auto output = burndot::load_usage(options);
+    CHECK_EQ(output.records.size(), 2u);
+    CHECK_EQ(done_snapshots, 1);
+    CHECK_EQ(done_rows, output.records.size());
+    CHECK_EQ(done_tokens, token_sum(output.records));
+    std::filesystem::remove_all(root);
+}
+
+TEST(a_cancelled_scan_stops_and_writes_no_cache) {
+    auto root = scratch("cancel");
+    const auto projects = root / ".claude" / "projects" / "-home-alice-acme";
+    write_file(projects / "a.jsonl", claude_line("a", 10, 5));
+    write_file(root / "sessions" / "chat.jsonl",
+               "{\"type\":\"session\",\"id\":\"s\"}\n"
+               "{\"type\":\"message\",\"id\":\"m\",\"timestamp\":\"2026-12-01T01:30:00Z\","
+               "\"message\":{\"role\":\"assistant\",\"model\":\"deepseek-flash\","
+               "\"usage\":{\"input\":5,\"output\":1,\"cost\":{\"total\":0}}}}\n");
+    burndot::LoadOptions options;
+    options.discover.roots_of(burndot::Source::Claude) = {root / ".claude"};
+    options.discover.roots_of(burndot::Source::Pi) = {root / "sessions"};
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
+    options.data_dir = root / "data";
+    std::atomic<bool> stop{true};
+    options.cancel = &stop;
+    auto before = burndot::load_usage(options);
+    CHECK(before.cancelled);
+    CHECK(before.records.empty());
+    CHECK(!std::filesystem::exists(root / "data" / "usage-cache.json"));
+
+    // Stopped after the first source batch: the later source is not parsed and no cache is written.
+    stop.store(false);
+    int snapshots = 0;
+    options.on_snapshot = [&](const std::vector<burndot::UsageRecord>&, const burndot::PriceTable&,
+                              const burndot::ScanStats&, burndot::ScanUpdate) {
+        ++snapshots;
+        stop.store(true);
+    };
+    auto midway = burndot::load_usage(options);
+    CHECK(midway.cancelled);
+    CHECK_EQ(snapshots, 1);
+    CHECK(midway.records.empty());
+    CHECK(!std::filesystem::exists(root / "data" / "usage-cache.json"));
+
+    stop.store(false);
+    options.on_snapshot = nullptr;
+    auto full = burndot::load_usage(options);
+    CHECK(!full.cancelled);
+    CHECK_EQ(full.records.size(), 2u);
+    CHECK(std::filesystem::exists(root / "data" / "usage-cache.json"));
+    std::filesystem::remove_all(root);
 }

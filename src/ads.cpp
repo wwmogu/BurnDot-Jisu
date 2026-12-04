@@ -1,4 +1,5 @@
 #include "jisu/ads.hpp"
+#include "burndot/paths.hpp"
 
 #include <cctype>
 #include <fstream>
@@ -242,16 +243,10 @@ bool save_settings(const std::filesystem::path& data_dir, const Settings& settin
         error = "无法创建数据文件夹";
         return false;
     }
-    const auto file = data_dir / "ads.json";
-    std::ofstream output(file, std::ios::binary | std::ios::trunc);
-    if (!output) {
-        error = "无法写入 ads.json";
-        return false;
-    }
-    output << "{\n  \"intensity\": \"" << intensity_name(settings.intensity) << "\",\n  \"enabled\": "
-           << (settings.enabled ? "true" : "false") << "\n}\n";
-    if (!output) {
-        error = "无法完成 ads.json 的写入";
+    const std::string body = std::string("{\n  \"intensity\": \"") + intensity_name(settings.intensity) +
+                             "\",\n  \"enabled\": " + (settings.enabled ? "true" : "false") + "\n}\n";
+    if (!burndot::write_file_atomic(data_dir / "ads.json", body, error)) {
+        error = "无法保存 ads.json";
         return false;
     }
     return true;

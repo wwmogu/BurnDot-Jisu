@@ -1,11 +1,14 @@
 #include "test_runner.hpp"
 
-#include "burndot/burndot.hpp"
+#include "burndot/discover.hpp"
+#include "burndot/parse.hpp"
+#include "burndot/record.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
 
-#include "zstd.h"
+#include "fixture_files.hpp"
 
 #include <filesystem>
-#include <fstream>
 #include <vector>
 
 namespace {
@@ -17,21 +20,8 @@ std::filesystem::path scratch(const char* name) {
     return path;
 }
 
-void write_file(const std::filesystem::path& path, const std::string& body) {
-    std::filesystem::create_directories(path.parent_path());
-    std::ofstream output(path, std::ios::binary);
-    output << body;
-}
-
-void write_zstd(const std::filesystem::path& path, const std::string& body) {
-    std::filesystem::create_directories(path.parent_path());
-    const std::size_t bound = ZSTD_compressBound(body.size());
-    std::vector<char> compressed(bound);
-    const std::size_t size = ZSTD_compress(compressed.data(), bound, body.data(), body.size(), 3);
-    CHECK(!ZSTD_isError(size));
-    std::ofstream output(path, std::ios::binary);
-    output.write(compressed.data(), static_cast<std::streamsize>(size));
-}
+using test::write_file;
+using test::write_zstd;
 
 burndot::UsageRecord codex_event(const std::string& session, const std::string& model, std::int64_t ts, int input,
                                     int cached, int output, int total, int sequence) {
@@ -190,9 +180,9 @@ TEST(codex_prefers_plain_jsonl_over_zst_and_sessions_over_archive) {
     write_file(root / "config.toml", "model_provider = \"secret\"\n");
 
     burndot::DiscoverOptions options;
-    options.codex_roots = {root};
-    options.load_claude = false;
-    options.load_grok = false;
+    options.roots_of(burndot::Source::Codex) = {root};
+    options.set_loaded(burndot::Source::Claude, false);
+    options.set_loaded(burndot::Source::Grok, false);
     auto found = burndot::discover_logs(options);
     CHECK_EQ(found.files.size(), 2u);
     int live_tokens = 0;
@@ -287,9 +277,9 @@ TEST(grok_resume_copy_collapses_and_discovery_reads_updates_only) {
     write_file(root / "logs" / "unified.jsonl", line);
     write_file(root / "sessions" / "abc" / "auth.json", "{\"token\":\"no\"}\n");
     burndot::DiscoverOptions options;
-    options.grok_roots = {root};
-    options.load_claude = false;
-    options.load_codex = false;
+    options.roots_of(burndot::Source::Grok) = {root};
+    options.set_loaded(burndot::Source::Claude, false);
+    options.set_loaded(burndot::Source::Codex, false);
     auto found = burndot::discover_logs(options);
     CHECK_EQ(found.files.size(), 1u);
     CHECK_EQ(found.files[0].session_id, "abc");

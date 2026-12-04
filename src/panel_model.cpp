@@ -1,4 +1,15 @@
 #include "burndot/panel_model.hpp"
+#include "burndot/ball_readout.hpp"
+#include "burndot/i18n.hpp"
+#include "burndot/pace.hpp"
+#include "burndot/record.hpp"
+#include "burndot/report.hpp"
+#include "burndot/source.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
 
 namespace burndot {
 namespace {
@@ -15,6 +26,23 @@ bool masked(int mask, Source source) {
     return (mask & bit) != 0;
 }
 
+}  // namespace
+
+namespace {
+// Where a row's cost comes from, for the line in its expanded view.
+const char* cost_line_key(Source source, const AgentUsage* agent, bool show_numbers) {
+    if (!show_numbers) return nullptr;
+    if (source == Source::Dsh) return "dshEstimateLine";
+    if (!agent) return nullptr;
+    double logged = 0, total = 0;
+    for (const auto& breakdown : agent->model_breakdowns) {
+        logged += breakdown.stored_cost;
+        total += breakdown.cost;
+    }
+    if (total <= 0) return nullptr;
+    if (logged <= 0) return "costEstimated";
+    return logged >= total - 1e-9 ? "costLogged" : "costMixed";
+}
 }  // namespace
 
 PanelModel build_panel_model(const PanelModelInput& input) {
@@ -78,7 +106,7 @@ PanelModel build_panel_model(const PanelModelInput& input) {
             row.models.resize(3);
         }
         row.show_numbers = row.status == SourceStatus::Ok;
-        row.deepseek_line = spec.id == Source::Dsh && row.show_numbers;
+        row.cost_line = cost_line_key(spec.id, agent, row.show_numbers);
         if (row.estimate && row.show_numbers && (row.tokens != 0 || row.cost != 0.0)) model.hero_estimated = true;
         model.rows.push_back(std::move(row));
     }
@@ -98,7 +126,7 @@ PanelModel build_panel_model(const PanelModelInput& input) {
         model.ball_caption_key = "capToday";
 
     const SummaryBucket& face_bucket = input.face == BallFace::WeekCost ? input.week : input.today;
-    bool attention = !readout.unpriced.empty();
+    model.ball_unpriced = readout.unpriced_count;
     for (const auto& agent : face_bucket.agents) {
         if (!masked(input.source_mask, agent.source)) continue;
         for (const auto& breakdown : agent.model_breakdowns) {
@@ -107,12 +135,18 @@ PanelModel build_panel_model(const PanelModelInput& input) {
     }
     for (const auto& warning : input.warnings) {
         if (!warning.source_set || !masked(input.source_mask, warning.source)) continue;
-        if (warning.kind == WarningKind::Partial || warning.kind == WarningKind::Failed) attention = true;
+        if (warning.kind == WarningKind::Partial || warning.kind == WarningKind::Failed) model.ball_partial = true;
+    }
+    const bool attention = model.ball_unpriced > 0 || model.ball_partial;
+
+    if (input.face != BallFace::WeekCost) {
+        const PaceMetric metric = input.face == BallFace::TodayTokens ? PaceMetric::Tokens : PaceMetric::Cost;
+        model.ball_pace = classify_pace(input.pace, metric, input.source_mask);
     }
 
     if (input.scan_failed || !input.error_text.empty()) {
         model.ball = BallVisual::Failed;
-        model.show_caption = false;
+        model.ball_caption_key = "capFailed";
     } else if (input.loading && !input.have_update) {
         model.ball = BallVisual::Scanning;
         model.show_caption = false;
@@ -126,6 +160,8 @@ PanelModel build_panel_model(const PanelModelInput& input) {
     } else {
         model.ball = BallVisual::Ready;
     }
+    if (model.ball == BallVisual::Failed || model.ball == BallVisual::Scanning || model.ball == BallVisual::NoLogs)
+        model.ball_pace = Pace::Unknown;
 
     if (input.scan_failed) model.notices.push_back(PanelNotice{NoticeKind::ScanFailed, 0, {}});
     if (!input.error_text.empty()) model.notices.push_back(PanelNotice{NoticeKind::BadSetting, 0, input.error_text});
@@ -134,6 +170,124 @@ PanelModel build_panel_model(const PanelModelInput& input) {
     if (unpriced_models > 0) model.notices.push_back(PanelNotice{NoticeKind::UnpricedModels, unpriced_models, {}});
     if (!input.have_data_dir) model.notices.push_back(PanelNotice{NoticeKind::NotSaving, 0, {}});
     return model;
+}
+
+std::string notice_text(const PanelNotice& notice, std::string_view language) {
+    const char* id = "notSaving";
+    switch (notice.kind) {
+        case NoticeKind::PartialLogs:
+            id = "partialLogs";
+            break;
+        case NoticeKind::SkippedLogs:
+            id = "skippedCount";
+            break;
+        case NoticeKind::UnpricedModels:
+            id = "unpricedCount";
+            break;
+        case NoticeKind::ScanFailed:
+            id = "scanFailedKeep";
+            break;
+        case NoticeKind::BadSetting:
+            return notice.detail;
+        case NoticeKind::NotSaving:
+            break;
+    }
+    return tr_count(language, id, notice.count);
+}
+
+std::string token_share_text(std::int64_t part, std::int64_t total) {
+    if (part <= 0 || total <= 0) return "0%";
+    // long double keeps the ratio exact enough for counts far beyond any real total.
+    const long double ratio = static_cast<long double>(part) / static_cast<long double>(total);
+    const auto percent = static_cast<long long>(std::llround(ratio * 100.0L));
+    if (percent < 1) return "<1%";
+    return std::to_string(percent) + "%";
+}
+
+std::vector<int> token_share_widths(const std::vector<std::int64_t>& tokens, int width, int gap, int min_width) {
+    std::vector<int> out(tokens.size(), 0);
+    long double total = 0;
+    int used = 0;
+    for (const auto t : tokens) {
+        if (t <= 0) continue;
+        total += static_cast<long double>(t);
+        ++used;
+    }
+    if (used == 0) return out;
+    const int room = std::max(0, width - gap * (used - 1));
+    // Proportional widths, rounded down; the DIPs that rounding leaves go to the largest remainders.
+    std::vector<long double> exact(tokens.size(), 0);
+    int given = 0;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i] <= 0) continue;
+        exact[i] = static_cast<long double>(tokens[i]) / total * static_cast<long double>(room);
+        out[i] = static_cast<int>(exact[i]);
+        given += out[i];
+    }
+    while (given < room) {
+        std::size_t best = tokens.size();
+        for (std::size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i] <= 0) continue;
+            if (best == tokens.size() || exact[i] - out[i] > exact[best] - out[best]) best = i;
+        }
+        ++out[best];
+        exact[best] = static_cast<long double>(out[best]);  // one extra DIP each at most
+        ++given;
+    }
+    // Lift tiny segments to the minimum and take that width from the widest one.
+    std::size_t widest = tokens.size();
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i] > 0 && (widest == tokens.size() || out[i] > out[widest])) widest = i;
+    }
+    int needed = 0;
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+        if (i == widest || tokens[i] <= 0 || out[i] >= min_width) continue;
+        needed += min_width - out[i];
+        out[i] = min_width;
+    }
+    out[widest] = std::max(0, out[widest] - needed);
+    return out;
+}
+
+std::string ball_sentence(const PanelModel& model, std::string_view language, std::string_view value,
+                          std::string_view age) {
+    const char* const dot = " · ";
+    std::string text;
+    // The Attention sign has no words on the ball; its cause comes first in the tooltip and the name.
+    if (model.ball == BallVisual::Attention) {
+        if (model.ball_unpriced > 0) {
+            std::string cause = tr(language, model.ball_unpriced == 1 ? "attnUnpricedOne" : "attnUnpriced");
+            const auto at = cause.find("{n}");
+            if (at != std::string::npos) cause.replace(at, 3, std::to_string(model.ball_unpriced));
+            text += cause;
+            text += dot;
+        }
+        if (model.ball_partial) {
+            text += tr(language, "attnPartial");
+            text += dot;
+        }
+    }
+    std::string head = tr(language, model.show_caption ? model.ball_caption_key : "capToday");
+    if (!head.empty() && head.front() >= 'a' && head.front() <= 'z') head.front() -= 'a' - 'A';
+    text += head;
+    text += dot;
+    text += value;
+    if (!model.ball_show_tokens && model.ball != BallVisual::Scanning && model.ball != BallVisual::Failed &&
+        model.ball != BallVisual::NoLogs) {
+        text += dot;
+        text += compact_count(model.ball_tokens);
+        text += " ";
+        text += tr(language, "capTokens");
+    }
+    text += dot;
+    text += tr(language, "updated");
+    text += " ";
+    text += age;
+    if (const char* pace = pace_sentence_id(model.ball_pace)) {
+        text += dot;
+        text += tr(language, pace);
+    }
+    return text;
 }
 
 }  // namespace burndot

@@ -1,6 +1,8 @@
 // Console-subsystem entry. The CRT connects stdout and stderr before main,
 // including when cmd or PowerShell redirects them. This file does not open a window.
 
+#include "cli.hpp"
+
 #include <cwchar>
 #include <string>
 #include <vector>
@@ -13,8 +15,6 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
-
-int burndot_main(int argc, char** argv);
 
 namespace {
 
@@ -32,6 +32,8 @@ std::string narrow(const wchar_t* text) {
 }  // namespace
 
 int main() {
+    // Same DLL search rule as burndot-jisu.exe: System32 only, never the program folder.
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
     int argc = 0;

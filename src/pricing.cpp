@@ -1,4 +1,7 @@
-#include "burndot/burndot.hpp"
+#include "burndot/pricing.hpp"
+#include "burndot/record.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
 
 #include "json_util.hpp"
 
@@ -93,7 +96,10 @@ std::string price_identity(const UsageRecord& record) {
     return record.model;
 }
 
-std::vector<std::string> candidates_for(const std::string& model) {
+// strip_levels: the name may end in a thinking level, as Antigravity writes it ("gemini-3.8-flash-high",
+// "claude-opus-5-5-medium"). The level does not change the per-token price, so the name without it is
+// tried too. Gemini names are always tried that way.
+std::vector<std::string> candidates_for(const std::string& model, bool strip_levels) {
     std::vector<std::string> names;
     auto add = [&](std::string value) {
         if (value.empty()) return;
@@ -105,10 +111,19 @@ std::vector<std::string> candidates_for(const std::string& model) {
     add(model);
     const auto slash = model.rfind('/');
     if (slash != std::string::npos) add(model.substr(slash + 1));
-    const std::size_t base_count = names.size();
-    for (std::size_t i = 0; i < base_count; ++i) {
+    // Grows while it runs, so "-thinking-high" loses both parts.
+    for (std::size_t i = 0; i < names.size(); ++i) {
         const std::string base = names[i];
         if (base.size() > 6 && base.compare(base.size() - 6, 6, "-build") == 0) add(base.substr(0, base.size() - 6));
+        if (!strip_levels && base.rfind("gemini-", 0) != 0) continue;
+        for (const char* level :
+             {"-extra-low", "-minimal", "-medium", "-xhigh", "-high", "-low", "-max", "-thinking"}) {
+            const std::size_t n = std::char_traits<char>::length(level);
+            if (base.size() > n && base.compare(base.size() - n, n, level) == 0) {
+                add(base.substr(0, base.size() - n));
+                break;
+            }
+        }
     }
     const std::size_t grown = names.size();
     for (std::size_t i = 0; i < grown; ++i) {
@@ -118,6 +133,7 @@ std::vector<std::string> candidates_for(const std::string& model) {
         add("openai/" + base);
         add("anthropic/" + base);
         add("anthropic." + base + "-v1:0");
+        if (base.rfind("gemini-", 0) == 0) add("gemini/" + base);
     }
     return names;
 }
@@ -195,6 +211,33 @@ std::string embedded_prices_text() {
     return std::string(reinterpret_cast<const char*>(kEmbeddedPrices), kEmbeddedPricesSize);
 }
 
+std::string builtin_price_date() {
+    const std::string text = embedded_prices_text();
+    const auto key = text.find("\"retrieved\"");
+    if (key == std::string::npos || key > 4096) return {};
+    const auto open = text.find('"', text.find(':', key) + 1);
+    if (open == std::string::npos) return {};
+    const std::string date = text.substr(open + 1, 10);
+    const bool shaped = date.size() == 10 && date[4] == '-' && date[7] == '-';
+    return shaped ? date : std::string();
+}
+
+std::string_view model_vendor(std::string_view model) {
+    std::string name;
+    for (char c : model) name.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c);
+    // A provider prefix ("anthropic.", "openrouter/", "bedrock/") comes before the model's own name.
+    const auto has = [&](std::string_view part) { return name.find(part) != std::string::npos; };
+    if (has("deepseek")) return "DeepSeek";
+    if (has("claude") || has("anthropic")) return "Anthropic";
+    if (has("gemini") || has("gemma") || has("google")) return "Google";
+    if (has("grok") || has("xai")) return "xAI";
+    const std::size_t slash = name.find_last_of("/.:");
+    const std::string_view own = std::string_view(name).substr(slash == std::string::npos ? 0 : slash + 1);
+    if (has("gpt") || has("openai") || has("codex") || (own.size() >= 2 && own[0] == 'o' && own[1] >= '0' && own[1] <= '9'))
+        return "OpenAI";
+    return {};
+}
+
 bool PriceTable::load_embedded() {
     std::string error;
     return load_json(embedded_prices_text(), error);
@@ -220,6 +263,7 @@ CivilDate utc_date(std::int64_t epoch_ms) {
 }  // namespace
 
 int cn_holiday_last_year() { return kCnHolidayLastYear; }
+int cn_holiday_first_year() { return kCnHolidayFirstYear; }
 
 bool deepseek_is_peak(std::int64_t epoch_ms, bool exclude_cn_holidays) {
     if (epoch_ms < 0) epoch_ms = 0;
@@ -299,7 +343,7 @@ PriceTable::Quote PriceTable::cost_for(const UsageRecord& record, std::string_vi
     }
     Quote quote;
     const ModelPrice* price = nullptr;
-    for (const auto& name : candidates_for(price_identity(record))) {
+    for (const auto& name : candidates_for(price_identity(record), record.source == Source::Antigravity)) {
         if (auto it = impl_->models.find(name); it != impl_->models.end()) {
             price = &it->second;
             break;

@@ -1,11 +1,18 @@
 #pragma once
 
-// What the card and the ball show. No Win32 types. Strings are ids or numbers;
-// the window layer translates and draws.
+// What the card and the ball show. No Win32 types. Strings are ids or numbers, except the ball's
+// sentence; the window layer translates and draws.
 
-#include "burndot/burndot.hpp"
+#include "burndot/ball_readout.hpp"
+#include "burndot/geometry.hpp"
+#include "burndot/pace.hpp"
+#include "burndot/record.hpp"
+#include "burndot/report.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/source.hpp"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace burndot {
@@ -44,7 +51,9 @@ struct PanelModelRow {
     std::int64_t cache_write_tokens = 0;
     std::vector<PanelModelLine> models;
     int more_models = 0;
-    bool deepseek_line = false;
+    // The expanded row's line on where its cost comes from (a string id), or null for none: logged by the
+    // agent, estimated from the price table, both, or DeepSeek's peak/off-peak table.
+    const char* cost_line = nullptr;
 };
 
 struct PanelModel {
@@ -55,8 +64,19 @@ struct PanelModel {
     bool ball_show_tokens = false;
     const char* ball_caption_key = "capToday";
     bool show_caption = true;
+    // Today against the usual pace, for the value the ball shows. Unknown (nothing drawn or said) on
+    // the week face and while the ball shows a scan, a failure or no logs instead of a value.
+    Pace ball_pace = Pace::Unknown;
+    // Why the ball shows the Attention sign: models on the ball's face without a price, and logs of the
+    // ball's sources read only in part. ball_sentence starts with them.
+    int ball_unpriced = 0;
+    bool ball_partial = false;
     int progress_done = 0;
     int progress_total = 0;
+    // Set by the window layer, not by build_panel_model: the ball is parked (or sliding to park) half
+    // outside `ball_tucked_edge`, so it shows only its mark or state sign, in the half that stays visible.
+    bool ball_tucked = false;
+    ScreenEdge ball_tucked_edge = ScreenEdge::Right;
     double hero_cost = 0;
     std::int64_t hero_tokens = 0;
     bool hero_estimated = false;
@@ -72,6 +92,7 @@ struct PanelModelInput {
     SummaryBucket viewed;
     SummaryBucket today;
     SummaryBucket week;
+    PaceHistory pace;  // Summary::pace
     ScanStats scan;
     std::vector<Warning> warnings;
     BallFace face = BallFace::TodayCost;
@@ -88,5 +109,29 @@ struct PanelModelInput {
 };
 
 PanelModel build_panel_model(const PanelModelInput& input);
+
+// The ball's sentence for its tooltip, the tray tip and the screen-reader name, in `language`.
+// `value` is the text the face shows (a cost there already carries the approximate sign, so the
+// sentence says the approximation once, through that sign) and `age` says when the numbers were updated.
+std::string ball_sentence(const PanelModel& model, std::string_view language, std::string_view value,
+                          std::string_view age);
+
+// The text the card shows for `notice`, in `language`, with its count filled in. The card draws it and
+// gives it to screen readers as the notice's name.
+std::string notice_text(const PanelNotice& notice, std::string_view language);
+
+// Whether a source row is listed on its own in the card. A row with no tokens and no cost in the
+// period is inactive: it folds into the one "Inactive (N)" row.
+inline bool row_active(const PanelModelRow& row) { return row.tokens != 0 || row.cost != 0.0; }
+
+// A source's share of the period's tokens as the card writes it: whole percent rounded from the
+// counts ("56%"), "<1%" for a non-zero share that rounds to 0, and "0%" when `part` is zero.
+std::string token_share_text(std::int64_t part, std::int64_t total);
+
+// Widths, in DIPs, of the segments of the token share bar, one per entry of `tokens` (source order).
+// Segments sit `gap` apart and fill `width` exactly. A source with tokens gets at least `min_width`;
+// the width that minimum needs is taken from the widest segment. Otherwise widths follow the token
+// counts. A source with no tokens gets 0. All widths are 0 when there are no tokens at all.
+std::vector<int> token_share_widths(const std::vector<std::int64_t>& tokens, int width, int gap = 2, int min_width = 2);
 
 }  // namespace burndot

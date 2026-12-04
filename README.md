@@ -2,9 +2,9 @@
 
 **这是 [BurnDot](https://github.com/wwmogu/BurnDot) 的极速版，开发也是极速完成，不保证功能与原项目一致。**
 
-英文仓库名：`BurnDot-Jisu`。版本：`0.5.1-jisu1`。
+英文仓库名：`BurnDot-Jisu`。版本：`0.6.0-jisu1`。
 
-本版在 BurnDot 0.5.1 的基础上做了两件事：界面**纯中文**，加入一堆**国产软件风格」广告（皮肤）**。广告不上网、不跟踪、不扣费、没有真的付款入口，也可以随时关掉。本体仍然只是读取本机已有的编程助手日志（Claude Code、Codex、Grok Build、Pi、DeepSeek Harness），统计 Token 用量和**估计**费用。
+本版基于 BurnDot 0.6.0，界面**纯中文**，还加入了一堆**国产软件风格的假广告**。广告不上网、不跟踪、不扣费、没有真的付款入口，也可以随时关掉。本体仍然只是读取本机已有的编程助手日志（Claude Code、Codex、Grok Build、Pi、DeepSeek Harness、Google Antigravity），统计 Token 用量和**估计**费用。
 
 数据文件夹、设置文件和可执行文件名都和正式版 BurnDot 错开，两套可以同时安装，互不影响。
 
@@ -18,14 +18,22 @@
 
 ## 安装（Windows x64）
 
-1. 从本仓库的发布页下载 `BurnDot-Jisu-0.5.1-jisu1-windows-x64.zip` 和 `SHA256SUMS`。
+1. 源码构建见下文。发布包的文件名是 `BurnDot-Jisu-0.6.0-jisu1-windows-x64.zip`，校验文件是 `SHA256SUMS.txt`。
 2. 用 PowerShell 校验：`Get-FileHash <zip> -Algorithm SHA256`，对照校验和。
 3. 解压到任意目录，运行 `burndot-jisu.exe`（悬浮球）或 `burndot-jisu-cli.exe --help`（文字或 JSON 输出）。
 4. 程序没有数字签名，SmartScreen 可能会提示，这是预期情况。若缺少 `VCRUNTIME140.dll`，请安装 Microsoft Visual C++ 可再发行组件（x64）。
 
-本版可执行文件是 `burndot-jisu.exe` / `burndot-jisu-cli.exe`，数据指针是程序旁边的 `burndot-jisu-home.txt`，便携数据目录是 `burndot-jisu-data`，环境变量是 `BURNDOT_JISU_DATA_DIR`。请不要覆盖正式版 BurnDot 的 `burndot.exe` 或 `burndot-data`。
+本版可执行文件是 `burndot-jisu.exe` / `burndot-jisu-cli.exe`，数据指针是程序旁边的 `burndot-jisu-home.txt`，便携数据目录是 `burndot-jisu-data`，命令行工具的数据目录环境变量是 `BURNDOT_JISU_DATA_DIR`。请不要覆盖正式版 BurnDot 的 `burndot.exe` 或 `burndot-data`。
 
 在 Linux 上可以从源码编译命令行程序（见下方）。Windows 悬浮球界面目前只在 Windows（或 Wine）下构建。
+
+## 从 0.5.1 极速版升级
+
+退出旧版，在原目录替换两个可执行文件即可。已有便携数据、广告开关和悬浮球来源选择会继续使用。想把新版支持的 Google Antigravity 加到球上，可以在设置中勾选。
+
+- 悬浮球和面板支持跟随系统、深色与浅色主题。打开「设置 → 悬浮球与外观」可以切换 BITE 和像素皮肤，也可从所选数据目录下的 `skins/<名称>/skin.json` 读取自定义皮肤。见[皮肤格式](docs/skins.md)。
+- 面板会保持打开，拖动标题可以带着悬浮球一起移动。「设置 → 来源」承接旧版详情，「设置 → 价格」提供按价格表重算的选项。设置改动即时生效。
+- 统计支持超过 512 MB 的 Codex 日志。「报告问题」会隐去路径与用户名，可以直接复制，也可以保存到选定的数据目录。命令行 `--diagnose` 仍会显示本机路径，请在分享前检查。
 
 ## 第一次使用
 
@@ -112,13 +120,13 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## 和正式版 BurnDot 的关系
 
-上游是 [wwmogu/BurnDot](https://github.com/wwmogu/BurnDot) 0.5.1。本仓库保留了它的 MIT 许可证和第三方声明，并在此基础上增加讽刺广告与中文界面。
+当前同步到上游 [BurnDot v0.6.0](https://github.com/wwmogu/BurnDot/releases/tag/v0.6.0)。本仓库保留了它的 MIT 许可证和第三方声明，并在此基础上增加讽刺广告与中文界面。
 
 请把正式版的问题开到 BurnDot 仓库；把极速版（广告、中文界面、改名）的问题开到本仓库。
 
 ### 同步主项目的底层更新
 
-极速版有独立的提交历史。初始源码对应的上游版本是 `v0.5.1`，基准提交是 `94e4629753150aa2e075e69eacb69abc8508a835`。新克隆的仓库里执行一次：
+极速版有独立的提交历史。初始源码来自 `v0.5.1`。最近一次完整同步的版本是 `v0.6.0`，对应提交 `c7bbc4871474b8115a402bffde57172bd3fdb93b`。新克隆的仓库里执行一次：
 
 ```sh
 git remote add --no-tags upstream https://github.com/wwmogu/BurnDot.git
@@ -128,7 +136,7 @@ git remote add --no-tags upstream https://github.com/wwmogu/BurnDot.git
 
 ```sh
 git fetch upstream
-git log --reverse --oneline 94e4629753150aa2e075e69eacb69abc8508a835..upstream/main
+git log --reverse --oneline c7bbc4871474b8115a402bffde57172bd3fdb93b..upstream/main
 ```
 
 从最新的极速版 `main` 新建同步分支，用 `git cherry-pick -x <提交SHA>` 引入需要的修复。有依赖的提交按从旧到新的顺序挑选。`-x` 会在提交信息中记录上游来源，便于下次核对。如果同一提交也改到了界面，处理冲突时保留极速版的中文文案、广告入口和独立数据路径，测试通过后再合回 `main`。

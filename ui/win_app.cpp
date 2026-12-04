@@ -1,168 +1,15 @@
-#include "ball_window.hpp"
-#include "panel_window.hpp"
-#include "details_window.hpp"
-#include "action_strip.hpp"
-#include "native_properties.hpp"
-#include "settings_window.hpp"
-#include "report_window.hpp"
-#include "access.hpp"
-#include "dpi.hpp"
-#include "brush_cache.hpp"
-#include "surface.hpp"
-#include "panel_paint.hpp"
-#include "view_text.hpp"
-#include "utf.hpp"
-#include "burndot/geometry.hpp"
-#include "burndot/burndot.hpp"
-#include "burndot/panel_layout.hpp"
+#include "app.hpp"
 #include "ads.hpp"
 #include "panel_promo.hpp"
+#include "burndot/paths.hpp"
+#include "burndot/settings.hpp"
+#include "burndot/skin.hpp"
+#include "burndot/skin_store.hpp"
+#include "burndot/version.hpp"
 
-#include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <string>
-#include <string_view>
-#include <thread>
-#include <vector>
+#include <cwchar>
 
-#include <windows.h>
-#include <windowsx.h>
-#include <shellapi.h>
-#include <shobjidl.h>
-#include <commctrl.h>
-#include <uxtheme.h>
-#include <d2d1.h>
-#include <dwrite.h>
-
-namespace {
-
-constexpr UINT kMsgLoaded = WM_APP + 1;
-constexpr UINT kMsgTray = WM_APP + 2;
-constexpr int kBallDip = ui::theme::ball_dip;
-constexpr int kPanelW = 400;
-constexpr int kHitPanelPromo = 102;
-constexpr int kHitDisablePromo = 103;
-constexpr int kPanelH = 660;
-constexpr int kShadow = ui::theme::shadow;
-constexpr UINT_PTR kAnimTimer = 1;
-constexpr UINT_PTR kHideTimer = 2;
-constexpr UINT_PTR kProgressTimer = 3;
-constexpr UINT_PTR kClockTimer = 4;
-constexpr UINT_PTR kRefreshTimer = 5;
-constexpr UINT_PTR kDwellTimer = 6;
-constexpr int kAnimMs = 180;
-
-struct Snapshot {
-    int generation = 0;
-    bool done = false;
-    bool recent = false;
-    bool failed = false;
-    burndot::Summary summary;
-    burndot::ScanStats stats;
-    std::vector<burndot::Warning> warnings;
-};
-
-struct ControlDip {
-    HWND hwnd = nullptr;
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-};
-
-struct ScrollDialog {
-    HWND hwnd = nullptr;
-    UINT dpi = 96;
-    int content_dip = 0;
-    int client_dip_w = 0;
-    int client_dip_h = 0;
-    int scroll = 0;
-    DWORD style = 0;
-    DWORD exstyle = 0;
-    HFONT font = nullptr;
-    std::vector<ControlDip> controls;
-};
-
-struct App {
-    HINSTANCE instance = nullptr;
-    HWND ball = nullptr;
-    HWND panel = nullptr;
-    HWND detail = nullptr;
-    UINT dpi = 96;
-    ui::BallWindow ball_ui;
-    bool hidden = false;
-    bool panel_open = false;
-    bool menu_open = false;
-    bool loading = false;
-    bool failed = false;
-    bool partial = false;
-    bool queued = false;
-    bool have_update = false;
-    bool closing = false;
-    std::atomic<int> generation{0};
-    burndot::PanelPeriod view = burndot::PanelPeriod::Today;
-    int custom_from = 0;
-    int custom_until = 0;
-    int expanded = 0;
-
-    std::atomic<Snapshot*> pending{nullptr};
-    std::atomic<int> prog_done[burndot::kSourceCount];
-    std::atomic<int> prog_total[burndot::kSourceCount];
-    std::atomic<bool> scan_stop{false};
-    std::thread worker;
-    std::chrono::steady_clock::time_point updated_at{};
-    burndot::Settings settings_data;
-    std::filesystem::path data_dir;
-    burndot::Summary summary;
-    burndot::ScanStats stats;
-    std::vector<burndot::Warning> warnings;
-    burndot::BallSpot spot{};
-    bool animating = false;
-    bool anim_hide = false;
-    int anim_elapsed = 0;
-    int anim_x0 = 0;
-    int anim_y0 = 0;
-    int anim_x1 = 0;
-    int anim_y1 = 0;
-    ID2D1Factory* d2d = nullptr;
-    IDWriteFactory* dwrite = nullptr;
-    ui::Surface ball_surface, panel_surface;
-    ID2D1DCRenderTarget*& panel_target = panel_surface.target;
-    IDWriteTextFormat* ball_font = nullptr;
-    IDWriteTextFormat* ball_caption_font = nullptr;
-    IDWriteTextFormat* title_font = nullptr;
-    IDWriteTextFormat* hero_font = nullptr;
-    IDWriteTextFormat* body_font = nullptr;
-    IDWriteTextFormat* small_font = nullptr;
-    IDWriteTextFormat* tag_font = nullptr;
-    HWND ball_tip = nullptr;
-    bool scan_failed = false;
-    burndot::PanelModel panel_model;
-    burndot::PanelLayout card_layout;
-    HDC screen = nullptr;
-
-    HICON icon = nullptr;
-    bool tray_added = false;
-    NOTIFYICONDATAW tray{};
-
-    ui::PanelWindow card;
-    ui::BrushCache panel_colors;
-    bool have_stats = false;
-    ui::SettingsWindow settings_ui;
-    ScrollDialog choice_ui;
-    bool dialog_done = false;
-    int dialog_result = 0;
-    HWND detail_edit = nullptr;
-    ui::ReportWindow report;
-    HWND& report_window = report.hwnd;
-    HBRUSH edit_brush = nullptr;
-};
+namespace app {
 
 App g;
 const ui::DialogStyle& dialog_style() {
@@ -174,19 +21,8 @@ const ui::DialogStyle& dialog_style() {
 int scale_at(int dip, UINT dpi) { return ui::pixels(dip, dpi); }
 int scale(int dip) { return scale_at(dip, g.ball ? ui::window_dpi(g.ball) : g.dpi); }
 
-using ui::narrow;
-using ui::widen;
-
 const wchar_t* font_family() { return ui::theme::family(g.settings_data.language == "zh"); }
 std::wstring trw(const char* id) { return widen(ui::ui_string(g.settings_data.language, id)); }
-
-using ui::grouped;
-using ui::money_full;
-using ui::money_short;
-
-using ui::adjust_frame;
-using ui::dpi_for_monitor;
-using ui::work_of;
 
 HMONITOR monitor_for_ball() {
     if (g.ball) return MonitorFromWindow(g.ball, MONITOR_DEFAULTTONEAREST);
@@ -197,1354 +33,83 @@ HMONITOR monitor_for_ball() {
 
 HWND z_order() { return g.settings_data.always_on_top ? HWND_TOPMOST : HWND_NOTOPMOST; }
 
-void release_format(IDWriteTextFormat*& format) {
-    if (format) format->Release();
-    format = nullptr;
-}
-
-void rebuild_fonts() {
-    release_format(g.ball_font);
-    release_format(g.ball_caption_font);
-    release_format(g.title_font);
-    release_format(g.hero_font);
-    release_format(g.body_font);
-    release_format(g.small_font);
-    release_format(g.tag_font);
-    if (!g.dwrite) return;
-    // Sizes are DIPs. The render target's per-monitor DPI turns them into pixels.
-    auto make = [&](float size, DWRITE_FONT_WEIGHT weight, IDWriteTextFormat** out) {
-        g.dwrite->CreateTextFormat(font_family(), nullptr, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                   size, L"", out);
-        if (*out) (*out)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-    };
-    make(15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &g.ball_font);
-    make(9.0f, DWRITE_FONT_WEIGHT_NORMAL, &g.ball_caption_font);
-    make(18.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &g.title_font);
-    make(28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD, &g.hero_font);
-    make(13.0f, DWRITE_FONT_WEIGHT_NORMAL, &g.body_font);
-    make(11.0f, DWRITE_FONT_WEIGHT_NORMAL, &g.small_font);
-    make(10.0f, DWRITE_FONT_WEIGHT_NORMAL, &g.tag_font);
-    if (g.ball_font) {
-        g.ball_font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        g.ball_font->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-    if (g.ball_caption_font) {
-        g.ball_caption_font->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        g.ball_caption_font->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    }
-}
-
-void message_box(HWND owner, const std::wstring& text, UINT flags = MB_OK) {
+void message_box(HWND owner, const std::wstring& text, UINT flags) {
     MessageBoxW(owner, text.c_str(), trw("title").c_str(), flags);
 }
 
 int ball_size_px() { return std::max(scale(kBallDip), 1); }
 
-void move_ball(int x, int y, bool paint_after);
+namespace {
 
-void paint_ball();
-void paint_panel();
-void place_panel_window();
-void show_panel(bool open);
-void start_refresh();
-void remember_position();
-void fill_detail();
+using SetPreferredAppMode = int(WINAPI*)(int);
+using FlushMenuThemes = void(WINAPI*)();
+SetPreferredAppMode set_app_mode = nullptr;
+FlushMenuThemes flush_menu_themes = nullptr;
 
-void animate_to(int x, int y, bool hiding) {
-    if (!ui::theme::client_animation()) {
-        g.animating = false;
-        g.hidden = hiding;
-        move_ball(x, y, true);
-        if (!hiding) remember_position();
-        return;
-    }
-    RECT window{};
-    GetWindowRect(g.ball, &window);
-    g.animating = true;
-    g.anim_hide = hiding;
-    g.anim_elapsed = 0;
-    g.anim_x0 = window.left;
-    g.anim_y0 = window.top;
-    g.anim_x1 = x;
-    g.anim_y1 = y;
-    SetTimer(g.ball, kAnimTimer, 16, nullptr);
+// Native menus take the palette's mode (uxtheme ordinal 135: 2 forces dark, 3 forces light).
+void theme_menus() {
+    if (set_app_mode) set_app_mode(ui::theme::light() ? 3 : 2);
+    if (flush_menu_themes) flush_menu_themes();
 }
 
-void arm_hide_timer() {
-    if (!g.ball) return;
-    if (!burndot::auto_hide_allowed(g.spot.docked, g.ball_ui.hovering, g.ball_ui.dragging, g.panel_open) ||
-        g.settings_ui.hwnd || g.choice_ui.hwnd || g.animating) {
-        KillTimer(g.ball, kHideTimer);
-        return;
-    }
-    SetTimer(g.ball, kHideTimer, 2000, nullptr);
+void theme_ball_tip() {
+    if (!g.ball_tip) return;
+    SendMessageW(g.ball_tip, TTM_SETTIPBKCOLOR, ui::theme::colorref(ui::Role::Surface), 0);
+    SendMessageW(g.ball_tip, TTM_SETTIPTEXTCOLOR, ui::theme::colorref(ui::Role::Ink), 0);
 }
 
-void show_ball_fully() {
-    KillTimer(g.ball, kHideTimer);
-    if (!g.hidden && !g.anim_hide) {
-        paint_ball();
-        return;
-    }
-    g.hidden = false;
-    paint_ball();
-    animate_to(g.spot.x, g.spot.y, false);
+// The palette the Theme setting asks for. Only Follow system reads the Windows app mode.
+bool theme_wanted_light() {
+    return burndot::theme_is_light(burndot::theme_choice_from_name(g.settings_data.theme),
+                                   ui::theme::system_prefers_light());
 }
 
-void step_animation() {
-    g.anim_elapsed += 16;
-    const int x = burndot::ease_position(g.anim_x0, g.anim_x1, g.anim_elapsed, kAnimMs);
-    const int y = burndot::ease_position(g.anim_y0, g.anim_y1, g.anim_elapsed, kAnimMs);
-    move_ball(x, y, true);
-    if (g.anim_elapsed >= kAnimMs) {
-        KillTimer(g.ball, kAnimTimer);
-        g.animating = false;
-        g.hidden = g.anim_hide;
-        move_ball(g.anim_x1, g.anim_y1, true);
-        if (!g.hidden) {
-            remember_position();
-            arm_hide_timer();
-        }
-    }
-}
-
-void release_ball() {
-    if (!g.ball) return;
-    KillTimer(g.ball, kDwellTimer);
-    KillTimer(g.ball, kHideTimer);
-    POINT cursor{};
-    GetCursorPos(&cursor);
-    const auto work = work_of(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST));
-    RECT window{};
-    GetWindowRect(g.ball, &window);
-    const auto plan = burndot::plan_rest(work, window.left, window.top, ball_size_px(), 0);
-    g.hidden = false;
-    g.spot = plan.spot;
-    move_ball(plan.spot.x, plan.spot.y, true);
-    ui::ads().reclamp();
-    if (plan.action == burndot::RestAction::Wait)
-        SetTimer(g.ball, kDwellTimer, burndot::kSnapDwellMs, nullptr);
-    else
-        remember_position();
-}
-
-void begin_half_hide() {
-    if (!g.ball || g.hidden ||
-        !burndot::auto_hide_allowed(g.spot.docked, g.ball_ui.hovering, g.ball_ui.dragging, g.panel_open))
-        return;
-    const auto work = work_of(MonitorFromWindow(g.ball, MONITOR_DEFAULTTONEAREST));
-    const auto hidden = burndot::half_hide_ball(work, g.spot, ball_size_px());
-    animate_to(hidden.x, hidden.y, true);
-}
-
-void move_ball(int x, int y, bool paint_after) {
-    if (!g.ball) return;
-    const int size = ball_size_px();
-    SetWindowPos(g.ball, z_order(), x, y, size, size, SWP_NOACTIVATE);
-    if (paint_after) paint_ball();
-    if (g.panel_open) place_panel_window();
-}
-
-void remember_position() {
-    g.settings_data.ball_x = g.spot.x;
-    g.settings_data.ball_y = g.spot.y;
-    if (g.data_dir.empty()) return;
-    std::string error;
-    burndot::save_settings(g.data_dir, g.settings_data, error);
-}
-
-void reset_position() {
-    const auto work = work_of(monitor_for_ball());
-    g.spot = burndot::default_ball(work, ball_size_px());
-    g.hidden = false;
-    KillTimer(g.ball, kHideTimer);
-    KillTimer(g.ball, kDwellTimer);
-    animate_to(g.spot.x, g.spot.y, false);
-}
-
-struct MonitorPick {
-    std::vector<burndot::WorkArea> areas;
-    std::vector<HMONITOR> monitors;
-};
-BOOL CALLBACK collect_monitor(HMONITOR monitor, HDC, LPRECT, LPARAM param) {
-    auto* pick = reinterpret_cast<MonitorPick*>(param);
-    pick->areas.push_back(work_of(monitor));
-    pick->monitors.push_back(monitor);
-    return TRUE;
-}
-HMONITOR monitor_for_saved_point() {
-    MonitorPick pick;
-    EnumDisplayMonitors(nullptr, nullptr, collect_monitor, reinterpret_cast<LPARAM>(&pick));
-    if (g.settings_data.ball_x && g.settings_data.ball_y) {
-        const int index = burndot::pick_monitor(*g.settings_data.ball_x, *g.settings_data.ball_y, pick.areas);
-        if (index >= 0) return pick.monitors[static_cast<std::size_t>(index)];
-        g.settings_data.ball_x.reset();
-        g.settings_data.ball_y.reset();
-    }
-    return MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-}
-void place_ball_from_settings() {
-    const HMONITOR monitor = monitor_for_saved_point();
-    g.dpi = dpi_for_monitor(monitor);
-    const auto work = work_of(monitor);
-    const int size = ball_size_px();
-    if (g.settings_data.ball_x && g.settings_data.ball_y) {
-        g.spot = burndot::restore_ball(work, *g.settings_data.ball_x, *g.settings_data.ball_y, size);
-    } else {
-        g.spot = burndot::default_ball(work, size);
-    }
-}
-void follow_monitors() {
-    if (!g.ball) return;
-    place_ball_from_settings();
-    burndot::BallSpot placed = g.spot;
-    if (g.hidden && g.spot.docked)
-        placed = burndot::half_hide_ball(work_of(monitor_for_ball()), g.spot, ball_size_px());
-    rebuild_fonts();
-    move_ball(placed.x, placed.y, true);
-}
-
-int progress_done() {
-    int sum = 0;
-    for (int i = 0; i < burndot::kSourceCount; ++i) sum += g.prog_done[i].load();
-    return sum;
-}
-int progress_total() {
-    int sum = 0;
-    for (int i = 0; i < burndot::kSourceCount; ++i) sum += g.prog_total[i].load();
-    return sum;
-}
-
-std::wstring age_text() {
-    if (!g.have_update) return L"—";
-    const auto seconds =
-        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - g.updated_at).count();
-    if (seconds < 5) return trw("justNow");
-    if (seconds < 60) return std::to_wstring(seconds) + trw("secondsAgo");
-    return std::to_wstring(seconds / 60) + trw("minutesAgo");
-}
-
-using ui::ymd_text;
-
-burndot::PanelModelInput make_model_input() {
-    int week_start = 0;
-    burndot::parse_week_start(g.settings_data.start_of_week, week_start);
-    const auto span = burndot::period_span(g.view, g.summary.anchor, week_start, g.custom_from, g.custom_until);
-    burndot::PanelModelInput input;
-    input.viewed = burndot::summarize_span(g.summary.daily, span);
-    input.today = g.summary.today;
-    input.week = g.summary.week;
-    input.scan = g.stats;
-    input.warnings = g.warnings;
-    input.face = burndot::ball_face_from_name(g.settings_data.ball_face);
-    input.source_mask = g.settings_data.ball_sources;
-    input.loading = g.loading;
-    input.have_update = g.have_update;
-    input.scan_failed = g.scan_failed && !g.loading;
-    input.error_text = g.loading ? std::string() : g.summary.error;
-    input.have_data_dir = !g.data_dir.empty();
-    input.progress_done = progress_done();
-    input.progress_total = progress_total();
-    input.range_begin = ymd_text(span.from_yyyymmdd);
-    input.range_end = ymd_text(span.until_yyyymmdd);
-    return input;
-}
-
-int card_avail_dip() {
-    const auto work = work_of(g.ball ? MonitorFromWindow(g.ball, MONITOR_DEFAULTTONEAREST) : monitor_for_ball());
-    const int height = std::max(0, work.bottom - work.top);
-    return std::max(200, static_cast<int>(ui::dips(height, g.dpi)) - 2 * kShadow - 8);
-}
-
-void prepare_card() {
-    g.panel_model = burndot::build_panel_model(make_model_input());
-    const int expanded = g.expanded == 0 ? -1 : g.expanded - 1;
-    // Measure both notice slots, but expose only real notices as controls.
-    const auto count = g.panel_model.notices.size();
-    if (count < 2) g.panel_model.notices.resize(2);
-    const auto& ads = ui::ads();
-    const int available = card_avail_dip();
-    const bool show_footer = ads.active() && available >= 520;
-    const int ad_band = show_footer ? jisu::kAdBandDip : 0;
-    const int banner_h = !ads.active() || available < 408 ? 0
-                       : ads.scheduler.settings.intensity == jisu::Intensity::Mild ? 56 : 92;
-    g.card_layout = burndot::layout_panel(g.panel_model, expanded, available - ad_band, banner_h);
-    if (count < 2) {
-        g.panel_model.notices.resize(count);
-        const int base = static_cast<int>(burndot::PanelHit::NoticeBase);
-        std::erase_if(g.card_layout.focus,
-                      [&](const auto& box) { return box.id >= base + static_cast<int>(count) && box.id < base + 2; });
-    }
-    ui::ads().language = "zh";
-    ui::ads().add_panel_extras(g.card_layout, show_footer);
-    g.card.extras.clear();
-    const auto& banner = g.card_layout.header_banner;
-    if (banner.h > 0) {
-        g.card.extras.push_back({kHitDisablePromo, ui::panel_promo_disable_rect(banner), {}});
-        g.card.extras.push_back({kHitPanelPromo, banner, {}});
-    }
-    if (show_footer) {
-        auto caption = [](jisu::GagKind kind, const char* idle_id) {
-            auto& ads = ui::ads();
-            if (ads.gag.running && ads.gag.kind == kind) {
-                std::wstring text = trw("gagWorking");
-                const auto at = text.find(L"{n}");
-                if (at != std::wstring::npos) text.replace(at, 3, std::to_wstring(ads.gag.progress));
-                return text;
-            }
-            if (ads.gag.done && ads.gag.kind == kind) {
-                const auto& ids =
-                    kind == jisu::GagKind::Clean ? jisu::clean_result_ids() : jisu::boost_result_ids();
-                const int index = std::clamp(ads.gag.result_index, 0, static_cast<int>(ids.size()) - 1);
-                return widen(jisu::tr("zh", ids[static_cast<std::size_t>(index)]));
-            }
-            return trw(idle_id);
-        };
-        const int pad = 16;
-        const int left = pad;
-        const int inner = g.card_layout.width - pad * 2;
-        const int y = g.card_layout.height - pad - jisu::kAdBandDip;
-        const int btn_h = 44;
-        if (ui::ads().gag.done) {
-            const auto kind = ui::ads().gag.kind;
-            const int id = kind == jisu::GagKind::Clean ? jisu::kHitClean : jisu::kHitBoost;
-            g.card.extras.push_back({id, {left, y, inner, btn_h}, caption(kind, "oneClickClean")});
-        } else {
-            const int btn_w = (inner - 8) / 2;
-            g.card.extras.push_back({jisu::kHitClean, {left, y, btn_w, btn_h}, caption(jisu::GagKind::Clean, "oneClickClean")});
-            g.card.extras.push_back({jisu::kHitBoost, {left + btn_w + 8, y, btn_w, btn_h}, caption(jisu::GagKind::Boost, "oneClickBoost")});
-        }
-    }
-    g.card.layout(g.card_layout);
-}
-
-std::wstring ball_value_text(const burndot::PanelModel& model) {
-    if (model.ball == burndot::BallVisual::Failed) return L"!";
-    if (model.ball == burndot::BallVisual::NoLogs) return L"—";
-    if (model.ball == burndot::BallVisual::Scanning) {
-        if (model.progress_total <= 0) return L"…";
-        return std::to_wstring(model.progress_done * 100 / std::max(model.progress_total, 1)) + L"%";
-    }
-    if (model.ball_show_tokens) return widen(burndot::compact_count(model.ball_tokens));
-    std::string money = money_short(model.ball_cost);
-    if (model.ball_approximate) money.insert(money.begin(), '~');
-    return widen(money);
-}
-
-std::wstring ball_sentence(const burndot::PanelModel& model) {
-    std::wstring text = trw(model.show_caption ? model.ball_caption_key : "capToday");
-    if (!text.empty() && text.front() >= L'a' && text.front() <= L'z') text.front() -= L'a' - L'A';
-    text += L" · ";
-    text += ball_value_text(model);
-    if (model.ball_approximate && model.ball != burndot::BallVisual::Scanning &&
-        model.ball != burndot::BallVisual::Failed && model.ball != burndot::BallVisual::NoLogs) {
-        text += L" ";
-        text += trw("est");
-    }
-    if (!model.ball_show_tokens && model.ball != burndot::BallVisual::Scanning &&
-        model.ball != burndot::BallVisual::Failed && model.ball != burndot::BallVisual::NoLogs) {
-        text += L" · ";
-        text += widen(burndot::compact_count(model.ball_tokens));
-        text += L" ";
-        text += trw("capTokens");
-    }
-    text += L" · ";
-    text += trw("updated");
-    text += L" ";
-    text += age_text();
-    return text;
-}
-
-void publish_ball_text(const std::wstring& text) {
-    if (g.ball) SetWindowTextW(g.ball, text.c_str());
-
-    if (g.tray_added) {
-        g.tray.szTip[text.copy(g.tray.szTip, 127)] = L'\0';
-        g.tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        Shell_NotifyIconW(NIM_MODIFY, &g.tray);
-    }
-    if (!g.ball_tip || !g.ball) return;
-    TOOLINFOW info{};
-    info.cbSize = sizeof(info);
-    info.hwnd = g.ball;
-    info.uId = reinterpret_cast<UINT_PTR>(g.ball);
-    info.lpszText = const_cast<wchar_t*>(text.c_str());
-    SendMessageW(g.ball_tip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&info));
-}
-
-void paint_ball() {
-    if (!g.ball || g.closing) return;
-    const int size = ball_size_px();
-    if (!g.ball_font || !g.ball_surface.ensure(g.d2d, g.screen, size, size, ui::window_dpi(g.ball))) return;
-    auto* rt = g.ball_surface.target;
-    RECT box{0, 0, size, size};
-    if (FAILED(rt->BindDC(g.ball_surface.dc, &box))) {
-        g.ball_surface.reset();
-        return;
-    }
-    rt->BeginDraw();
-    rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-    prepare_card();
-    const burndot::PanelModel& model = g.panel_model;
-    ui::BallWindow::paint(*rt, model, g.ball_font, g.ball_caption_font, ball_value_text(model),
-                          trw(model.ball_caption_key), ui::ads().active());
-    HRESULT end = rt->EndDraw();
-    std::wstring description = ball_sentence(model);
-    if (ui::ads().active()) description += L" · 广告 · 仅为讽刺";
-    publish_ball_text(description);
-    ui::access_publish(g.ball, description, ROLE_SYSTEM_PUSHBUTTON, {});
-
-    if (FAILED(end)) {
-        g.ball_surface.reset();
-        return;
-    }
-    const bool interactive = g.ball_ui.hovering || g.ball_ui.dragging || g.panel_open || g.ball_ui.down || !g.hidden;
-    const int alpha = burndot::opacity_for_state(g.settings_data.opacity_percent, interactive);
-    ui::BallWindow::present(g.ball, g.screen, g.ball_surface.dc, size, alpha);
-}
-
-void paint_panel() {
-    if (!g.panel || !g.panel_open || g.closing || !g.d2d) return;
-    prepare_card();
-    // The panel is one HWND. Include its keyboard target in the accessible
-    // window name until individual painted children have fragment providers.
-    const int focus = g.card.input.focus;
-    std::wstring title = ball_sentence(g.panel_model);
-    const char* key = nullptr;
-    switch (static_cast<burndot::PanelHit>(focus)) {
-        using enum burndot::PanelHit;
-        case Refresh:
-            key = "refresh";
-            break;
-        case Settings:
-            key = "settings";
-            break;
-        case Close:
-            key = "close";
-            break;
-        case RangeToday:
-            key = "today";
-            break;
-        case RangeWeek:
-            key = "week";
-            break;
-        case RangeMonth:
-            key = "month";
-            break;
-        case RangeMore:
-            key = "moreRanges";
-            break;
-        case ModeAuto:
-            key = "segAuto";
-            break;
-        case ModeTable:
-            key = "segTable";
-            break;
-        case ModeLogged:
-            key = "segLogged";
-            break;
-        case Details:
-            key = "details";
-            break;
-        case ShowFolders:
-            key = "showFolders";
-            break;
-        default:
-            break;
-    }
-    const int row = focus - static_cast<int>(burndot::PanelHit::RowBase);
-    if (row >= 0 && static_cast<size_t>(row) < g.panel_model.rows.size()) key = g.panel_model.rows[row].label_key;
-    if (key) title = trw(key) + L" · " + title;
-    SetWindowTextW(g.panel, title.c_str());
-    RECT window{};
-    GetWindowRect(g.panel, &window);
-    const int width = std::max<int>(window.right - window.left, 1);
-    const int height = std::max<int>(window.bottom - window.top, 1);
-    const UINT panel_dpi = ui::window_dpi(g.panel);
-    if (width != g.panel_surface.width || height != g.panel_surface.height) g.panel_colors.clear();
-    if (!g.panel_surface.ensure(g.d2d, g.screen, width, height, panel_dpi)) return;
-    RECT box{0, 0, width, height};
-    if (FAILED(g.panel_target->BindDC(g.panel_surface.dc, &box))) {
-        g.panel_colors.clear();
-        g.panel_surface.reset();
-        return;
-    }
-
-    g.panel_target->BeginDraw();
-    g.panel_target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    g.panel_target->Clear(D2D1::ColorF(0, 0, 0, 0));
-    ui::CardScene scene{g.panel_model,          g.card_layout, g.summary.recent_days,
-                        g.settings_data,        g.view,        age_text(),
-                        g.card.scroll_offset(), g.loading,     g.failed || g.scan_failed};
-    ui::paint_card(*g.panel_target, g.dwrite, g.card, g.panel_colors, scene,
-                   {{g.body_font, g.small_font, g.tag_font}, g.title_font, g.hero_font});
-    if (g.card_layout.header_banner.h > 0) {
-        ui::paint_panel_promo(*g.panel_target, g.dwrite, g.card_layout.header_banner, ui::ads().panel_campaign,
-                             focus == kHitPanelPromo, focus == kHitDisablePromo);
-    }
-    if (g.small_font) ui::ads().paint_ticker(*g.panel_target, g.small_font);
-
-    HRESULT end = g.panel_target->EndDraw();
-
-    if (FAILED(end)) {
-        g.panel_colors.clear();
-        g.panel_surface.reset();
-        return;
-    }
-    POINT origin{window.left, window.top};
-    SIZE size{width, height};
-    POINT source{0, 0};
-    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-    UpdateLayeredWindow(g.panel, g.screen, &origin, &size, g.panel_surface.dc, &source, 0, &blend, ULW_ALPHA);
-    g.card.publish_access(g.panel, ball_sentence(g.panel_model), [](int id) {
-        if (id == kHitPanelPromo) {
-            const auto& card = jisu::popup_catalog()[ui::ads().panel_campaign].frames.front();
-            return std::wstring(L"广告 · 仅为讽刺 · ") + widen(jisu::tr("zh", card.title_id));
-        }
-        if (id == kHitDisablePromo) return trw("disableAdsNow");
-        const char* key = nullptr;
-        switch (static_cast<burndot::PanelHit>(id)) {
-            using enum burndot::PanelHit;
-            case Refresh:
-                key = "refresh";
-                break;
-            case Settings:
-                key = "settings";
-                break;
-            case Close:
-                key = "close";
-                break;
-            case RangeToday:
-                key = "today";
-                break;
-            case RangeWeek:
-                key = "week";
-                break;
-            case RangeMonth:
-                key = "month";
-                break;
-            case RangeMore:
-                key = "moreRanges";
-                break;
-            case ModeAuto:
-                key = "segAuto";
-                break;
-            case ModeTable:
-                key = "segTable";
-                break;
-            case ModeLogged:
-                key = "segLogged";
-                break;
-            case Details:
-                key = "details";
-                break;
-            case ShowFolders:
-                key = "showFolders";
-                break;
-            default:
-                break;
-        }
-        const int row = id - static_cast<int>(burndot::PanelHit::RowBase);
-        if (row >= 0 && static_cast<std::size_t>(row) < g.panel_model.rows.size()) {
-            const auto& model_row = g.panel_model.rows[static_cast<std::size_t>(row)];
-            std::wstring name = trw(model_row.label_key);
-            if (model_row.show_numbers) {
-                name += L" ";
-                name += widen(grouped(model_row.tokens));
-                name += L" ";
-                name += widen(money_short(model_row.cost));
-            }
-            return name;
-        }
-        const int notice = id - static_cast<int>(burndot::PanelHit::NoticeBase);
-        if (notice >= 0 && static_cast<std::size_t>(notice) < g.panel_model.notices.size()) return trw("partialLogs");
-        return key ? trw(key) : std::wstring();
-    });
-}
-
-void place_panel_window() {
-    if (!g.panel || !g.ball) return;
-    prepare_card();
-    RECT ball{};
-    GetWindowRect(g.ball, &ball);
-    const auto work = work_of(MonitorFromWindow(g.ball, MONITOR_DEFAULTTONEAREST));
-    const int gap = scale(10);
-    const int width = scale(g.card_layout.width + 2 * kShadow);
-    const int height = scale(g.card_layout.height + 2 * kShadow);
-    const auto placed = burndot::place_panel(work, ball.left, ball.top, ball.right - ball.left, width, height, gap);
-    SetWindowPos(g.panel, z_order(), placed.outer.x, placed.outer.y, placed.outer.w, placed.outer.h, SWP_NOACTIVATE);
-    if (g.panel_open) paint_panel();
-}
-void show_panel(bool open) {
-    g.panel_open = open;
-    if (!g.panel) return;
-    if (open) {
-        show_ball_fully();
-        place_panel_window();
-        ShowWindow(g.panel, SW_SHOW);
-        SetForegroundWindow(g.panel);
-        paint_ball();
-        paint_panel();
-        SetTimer(g.ball, kClockTimer, 1000, nullptr);
-        KillTimer(g.ball, kHideTimer);
-    } else {
-        ShowWindow(g.panel, SW_HIDE);
-        KillTimer(g.ball, kClockTimer);
-        paint_ball();
-        arm_hide_timer();
-    }
-}
-
-void apply_snapshot() {
-    Snapshot* snapshot = g.pending.exchange(nullptr, std::memory_order_acq_rel);
-    if (!snapshot) return;
-    if (snapshot->generation != g.generation || g.closing) {
-        delete snapshot;
-        return;
-    }
-    const bool scan_failed = snapshot->stats.failed;
-    const bool summary_error = !snapshot->summary.error.empty();
-    const bool keep_numbers = scan_failed && g.have_update && snapshot->done;
-    if (!keep_numbers) {
-        g.summary = std::move(snapshot->summary);
-        g.stats = std::move(snapshot->stats);
-        g.have_stats = !scan_failed;
-    }
-    g.warnings = std::move(snapshot->warnings);
-    g.scan_failed = scan_failed;
-    g.failed = g.scan_failed || summary_error || !g.summary.error.empty();
-    g.partial = snapshot->recent && !snapshot->done;
-    if (snapshot->done) {
-        g.loading = false;
-        if (!scan_failed && !summary_error) {
-            g.have_update = true;
-            g.updated_at = std::chrono::steady_clock::now();
-        }
-    }
-    delete snapshot;
-    paint_ball();
-    if (g.panel_open) paint_panel();
-    if (g.detail_edit && IsWindowVisible(g.detail)) fill_detail();
-    if (!g.loading && g.queued && !g.closing) {
-        g.queued = false;
-        start_refresh();
-    }
-}
-
-burndot::LoadOptions make_load_options() {
-    burndot::LoadOptions options;
-    wchar_t profile[32768];
-    DWORD length = GetEnvironmentVariableW(L"USERPROFILE", profile, 32768);
-    if (length == 0 || length >= 32768) length = GetEnvironmentVariableW(L"HOME", profile, 32768);
-    if (length > 0 && length < 32768) options.discover.home = profile;
-    auto env = [](const wchar_t* name) {
-        wchar_t buffer[32768];
-        const DWORD n = GetEnvironmentVariableW(name, buffer, 32768);
-        if (n == 0 || n >= 32768) return std::string();
-        return narrow(std::wstring(buffer, n));
-    };
-    options.discover.claude_config_dir_env = env(L"CLAUDE_CONFIG_DIR");
-    options.discover.codex_home_env = env(L"CODEX_HOME");
-    options.discover.grok_home_env = env(L"GROK_HOME");
-    options.discover.pi_session_dir_env = env(L"PI_CODING_AGENT_SESSION_DIR");
-    options.discover.pi_agent_dir_env = env(L"PI_CODING_AGENT_DIR");
-    options.discover.pi_agent_alias_env = env(L"PI_AGENT_DIR");
-    options.discover.dsh_home_env = env(L"DSH_HOME");
-    options.data_dir = g.data_dir;
-    options.use_cache = !g.data_dir.empty();
-    options.language = g.settings_data.language;
-    const auto now =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    options.recent_cutoff_ms = now - 40LL * 24 * 60 * 60 * 1000;
-    return options;
-}
-
-burndot::ReportOptions make_report_options() {
-    burndot::ReportOptions options;
-    burndot::cost_mode_from_name(g.settings_data.cost_mode, options.mode);
-    options.timezone = g.settings_data.timezone.empty() ? "local" : g.settings_data.timezone;
-    options.start_of_week = g.settings_data.start_of_week.empty() ? "monday" : g.settings_data.start_of_week;
-    options.by_agent = true;
-    options.language = g.settings_data.language;
-    options.exclude_cn_holidays = g.settings_data.exclude_cn_holidays;
-    return options;
-}
-
-void start_refresh() {
-    if (!g.ball || g.closing) return;
-    if (g.loading) {
-        g.queued = true;
-        return;
-    }
-    if (g.worker.joinable()) g.worker.join();
-    ++g.generation;
-    g.loading = true;
-    g.failed = false;
-    for (int i = 0; i < burndot::kSourceCount; ++i) {
-        g.prog_done[i].store(0);
-        g.prog_total[i].store(0);
+// Colours are read per paint, so dropping cached brushes and repainting every window shows new colours.
+void repaint_colors() {
+    theme_ball_tip();
+    g.panel_colors.clear();
+    for (HWND window : {g.choice_ui.hwnd, g.report.hwnd, g.settings_ui.hwnd}) {
+        if (!window) continue;
+        ui::themed_caption(window);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
     paint_ball();
     if (g.panel_open) paint_panel();
-    if (g.detail && IsWindowVisible(g.detail)) fill_detail();
-    const int generation = g.generation;
-    HWND window = g.ball;
-    auto load = make_load_options();
-    auto report = make_report_options();
-    const auto now =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count();
-    load.on_progress = [](const burndot::FileProgress& progress) {
-        for (int i = 0; i < burndot::kSourceCount; ++i) {
-            g.prog_done[i].store(progress.done_by_source[i]);
-            g.prog_total[i].store(progress.total_by_source[i]);
-        }
-    };
-    // Progress is live, but totals, diagnostics and warnings are one publication
-    // from the finished load. A source-prefix scan is not a usable UI snapshot.
-    try {
-        g.worker = std::thread([load, report, now, generation, window]() mutable {
-            burndot::LoadOutput loaded;
-            try {
-                loaded = burndot::load_usage(load);
-            } catch (const std::exception& ex) {
-                burndot::note_scan_exception(loaded.scan, loaded.warnings, ex.what());
-            } catch (...) {
-                burndot::note_scan_exception(loaded.scan, loaded.warnings,
-                                                burndot::tr(report.language, "scanFailed"));
-            }
-            if (g.scan_stop.load() || generation != g.generation.load()) return;
-            auto* snapshot = new Snapshot;
-            snapshot->generation = generation;
-            snapshot->done = true;
-            snapshot->recent = true;
-            snapshot->stats = loaded.scan;
-            snapshot->warnings = loaded.warnings;
-            snapshot->summary = burndot::summarize_current(loaded.records, loaded.prices, report, now);
-            snapshot->failed = loaded.scan.failed || !snapshot->summary.error.empty();
-            Snapshot* previous = g.pending.exchange(snapshot, std::memory_order_acq_rel);
-            delete previous;
-            PostMessageW(window, kMsgLoaded, 0, 0);
-        });
-    } catch (...) {
-        g.loading = false;
-        g.failed = true;
-        g.summary.error = burndot::tr(g.settings_data.language, "scanFailed");
-        paint_ball();
-    }
 }
 
-void layout_dialog(ScrollDialog& dialog) {
-    if (!dialog.hwnd) return;
-    RECT client{};
-    GetClientRect(dialog.hwnd, &client);
-    const int view = std::max<int>(client.bottom - client.top, 1);
-    const int content = scale_at(dialog.content_dip, dialog.dpi);
-    const int max_scroll = std::max(0, content - view);
-    if (dialog.scroll > max_scroll) dialog.scroll = max_scroll;
-    if (dialog.scroll < 0) dialog.scroll = 0;
-    SCROLLINFO info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    info.nMin = 0;
-    info.nMax = std::max(content, view);
-    info.nPage = static_cast<UINT>(view);
-    info.nPos = dialog.scroll;
-    SetScrollInfo(dialog.hwnd, SB_VERT, &info, TRUE);
-    ShowScrollBar(dialog.hwnd, SB_VERT, max_scroll > 0 ? TRUE : FALSE);
-    for (const auto& control : dialog.controls) {
-        if (!control.hwnd) continue;
-        SetWindowPos(control.hwnd, nullptr, scale_at(control.x, dialog.dpi),
-                     scale_at(control.y, dialog.dpi) - dialog.scroll, scale_at(control.w, dialog.dpi),
-                     scale_at(control.h, dialog.dpi), SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-}
+}  // namespace
 
-void place_dialog(ScrollDialog& dialog, int client_dip_w, int client_dip_h) {
-    if (!dialog.hwnd) return;
-    dialog.dpi = dpi_for_monitor(monitor_for_ball());
-    dialog.client_dip_w = client_dip_w;
-    dialog.client_dip_h = client_dip_h;
-    const int client_w = scale_at(client_dip_w, dialog.dpi);
-    const int client_h = scale_at(client_dip_h, dialog.dpi);
-    RECT framed{0, 0, client_w, client_h};
-    adjust_frame(framed, dialog.style, dialog.exstyle, dialog.dpi);
-    const int outer_w = framed.right - framed.left;
-    const int outer_h = framed.bottom - framed.top;
-    const auto placed = burndot::center_in_work(work_of(monitor_for_ball()), outer_w, outer_h);
-    SetWindowPos(dialog.hwnd, HWND_TOPMOST, placed.outer.x, placed.outer.y, placed.outer.w, placed.outer.h, 0);
-    layout_dialog(dialog);
-}
-
-void scroll_dialog(ScrollDialog& dialog, int delta) {
-    dialog.scroll += delta;
-    layout_dialog(dialog);
-}
-
-bool dialog_scroll_message(ScrollDialog& dialog, UINT message, WPARAM wparam, LPARAM) {
-    if (!dialog.hwnd) return false;
-    if (message == WM_VSCROLL) {
-        RECT client{};
-        GetClientRect(dialog.hwnd, &client);
-        const int page = std::max<int>(client.bottom, 1);
-        switch (LOWORD(wparam)) {
-            case SB_LINEUP:
-                scroll_dialog(dialog, -scale_at(24, dialog.dpi));
-                break;
-            case SB_LINEDOWN:
-                scroll_dialog(dialog, scale_at(24, dialog.dpi));
-                break;
-            case SB_PAGEUP:
-                scroll_dialog(dialog, -page);
-                break;
-            case SB_PAGEDOWN:
-                scroll_dialog(dialog, page);
-                break;
-            case SB_THUMBTRACK:
-                dialog.scroll = HIWORD(wparam);
-                layout_dialog(dialog);
-                break;
-            default:
-                break;
-        }
-        return true;
-    }
-    if (message == WM_MOUSEWHEEL) {
-        scroll_dialog(dialog, -GET_WHEEL_DELTA_WPARAM(wparam) / 2);
-        return true;
-    }
-    return false;
-}
-
-HWND add_control(ScrollDialog& dialog, const wchar_t* klass, const std::wstring& text, DWORD style, int x, int y, int w,
-                 int h, int id) {
-    HWND control = CreateWindowExW(0, klass, text.c_str(), WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, dialog.hwnd,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g.instance, nullptr);
-    if (dialog.font) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(dialog.font), TRUE);
-    dialog.controls.push_back({control, x, y, w, h});
-    return control;
-}
-
-void destroy_dialog_font(ScrollDialog& dialog) {
-    if (dialog.font) DeleteObject(dialog.font);
-    dialog.font = nullptr;
-    dialog.controls.clear();
-    dialog.hwnd = nullptr;
-}
-
-void copy_wide(HWND owner, const std::wstring& text) {
-    if (!OpenClipboard(owner)) return;
-    EmptyClipboard();
-    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (memory) {
-        void* locked = GlobalLock(memory);
-        if (locked) {
-            std::memcpy(locked, text.c_str(), bytes);
-            GlobalUnlock(memory);
-            SetClipboardData(CF_UNICODETEXT, memory);
-        } else {
-            GlobalFree(memory);
-        }
-    }
-    CloseClipboard();
-}
-
-std::wstring detail_text() {
-    std::string text;
-    if (g.loading) {
-        text += burndot::tr(g.settings_data.language, "scanStillRunning");
-        text += "\r\n\r\n";
-    }
-    text += burndot::format_diagnose(g.stats, g.warnings, g.settings_data.language);
-    if (text.empty()) {
-        text = std::string(burndot::tr(g.settings_data.language, "scanStillRunning")) + "\r\n";
-    }
-    return widen(text);
-}
-
-void layout_editor(HWND hwnd, HWND edit) {
-    if (!hwnd || !edit) return;
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    const UINT dpi = ui::window_dpi(hwnd);
-    const int button_h = std::max(scale_at(36, dpi), 28);
-    const int edit_h = std::max(0, static_cast<int>(client.bottom) - button_h - scale_at(12, dpi));
-    SetWindowPos(edit, nullptr, 0, 0, std::max<int>(client.right, 1), std::max(edit_h, 1), SWP_NOZORDER);
-    MoveWindow(GetDlgItem(hwnd, ui::ActionStrip::control_id), scale_at(12, dpi), edit_h,
-               std::max<int>(1, client.right - scale_at(24, dpi)), button_h, TRUE);
-}
-
-void fill_detail() {
-    if (!g.detail_edit) return;
-    ui::DetailsWindow::update(g.detail_edit,
-                              ui::detail_sections(g.stats, g.warnings, g.settings_data.language, g.have_stats),
-                              detail_text(), g.settings_data.language,
-                              g.loading       ? trw("scanStillRunning")
-                              : g.scan_failed ? trw(g.have_stats ? "scanFailedKeep" : "scanFailed")
-                                              : L"");
-}
-
-void open_report();
-
-void open_details() {
-    if (g.detail && IsWindow(g.detail)) {
-        if (!IsWindowVisible(g.detail)) ui::DetailsWindow::collapse(g.detail_edit);
-        fill_detail();
-        ShowWindow(g.detail, SW_SHOW);
-        SetForegroundWindow(g.detail);
+void load_skin_setting() {
+    const auto id = burndot::local_skin_id(g.settings_data.skin);
+    if (id.empty()) {
+        g.skin = burndot::builtin_skin(burndot::skin_from_id(g.settings_data.skin));
         return;
     }
-    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    const DWORD exstyle = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
-    g.detail = CreateWindowExW(exstyle, L"BurnDotJisuDetail", trw("details").c_str(), style, 0, 0, 100, 100, g.ball,
-                               nullptr, g.instance, nullptr);
-    ui::dark_caption(g.detail);
-    ScrollDialog placed;
-    placed.hwnd = g.detail;
-    placed.style = style;
-    placed.exstyle = exstyle;
-    place_dialog(placed, 520, 420);
-    g.detail_edit = ui::DetailsWindow::create(g.detail, g.instance, dialog_style());
-    ui::ActionStrip::create(g.detail, dialog_style(), 2, {trw("copy"), trw("reportProblem"), trw("close")});
-    fill_detail();
-    layout_editor(g.detail, g.detail_edit);
-    ShowWindow(g.detail, SW_SHOW);
+    // On any failure BITE is shown. Settings reads the file again when it opens and names the reason.
+    auto loaded = burndot::load_local_skin(g.data_dir, id);
+    g.skin = loaded.ok() ? loaded.skin->skin : burndot::builtin_skin();
 }
 
-void open_report() {
-    const std::string body = burndot::build_problem_report(g.stats, g.warnings, g.settings_data.language, "Windows");
-    const std::wstring text =
-        widen(std::string(burndot::tr(g.settings_data.language, "reportHint")) + "\r\n\r\n" + body);
-    g.report.translate = trw;
-    g.report.show(g.ball, g.instance, text, dialog_style(), [](HWND hwnd, DWORD style, DWORD exstyle) {
-        ScrollDialog placed;
-        placed.hwnd = hwnd;
-        placed.style = style;
-        placed.exstyle = exstyle;
-        place_dialog(placed, 520, 460);
-    });
+// The Theme or Skin setting changed, or Windows announced a change of the light or dark app mode.
+// The skin's sizes are read per paint like its colours, so the repaint also re-measures.
+void apply_theme() {
+    const bool light = theme_wanted_light();
+    if (light == ui::theme::light() && g.skin == ui::theme::skin) return;
+    ui::theme::use_skin(g.skin);
+    ui::theme::use_light(light);
+    theme_menus();
+    repaint_colors();
 }
 
-void open_issue_from_edit(HWND edit, HWND owner) {
-    const int length = GetWindowTextLengthW(edit);
-    std::wstring wide(static_cast<std::size_t>(std::max(length, 0)) + 1, L'\0');
-    GetWindowTextW(edit, wide.data(), length + 1);
-    wide.resize(static_cast<std::size_t>(std::max(length, 0)));
-    const std::string body = narrow(wide);
-    const burndot::IssueLink link = burndot::github_issue_link(
-        burndot::kReportIssueUrl, ui::ui_string(g.settings_data.language, "issueTitle"), body);
-    if (!link.prefilled) {
-        copy_wide(owner, wide);
-        message_box(owner, trw("reportTooLong"), MB_ICONINFORMATION);
-    }
-    ShellExecuteW(owner, L"open", widen(link.url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+namespace {
+
+// Sent by a second burndot.exe from the same program folder before it quits.
+UINT show_card_message() {
+    static const UINT message = RegisterWindowMessageW(L"BurnDotJisu.ShowCard");
+    return message;
 }
 
-void set_button_caption(HWND parent, int id, const char* key) {
-    if (!parent) return;
-    if (HWND strip = GetDlgItem(parent, ui::ActionStrip::control_id)) {
-        ui::ActionStrip::caption(strip, id, trw(key));
-    }
-}
-
-void relabel_documents() {
-    if (g.detail) {
-        SetWindowTextW(g.detail, trw("details").c_str());
-        set_button_caption(g.detail, 2, "copy");
-        set_button_caption(g.detail, 3, "reportProblem");
-        set_button_caption(g.detail, 4, "close");
-        fill_detail();
-    }
-    if (g.report_window) {
-        SetWindowTextW(g.report_window, trw("reportProblem").c_str());
-        set_button_caption(g.report_window, 2, "copy");
-        set_button_caption(g.report_window, 3, "openIssue");
-        set_button_caption(g.report_window, 4, "close");
-    }
-}
-
-std::optional<std::filesystem::path> pick_folder(HWND owner) {
-    IFileDialog* dialog = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileDialog,
-                                reinterpret_cast<void**>(&dialog)))) {
-        return std::nullopt;
-    }
-    DWORD options = 0;
-    dialog->GetOptions(&options);
-    dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    if (FAILED(dialog->Show(owner))) {
-        dialog->Release();
-        return std::nullopt;
-    }
-    IShellItem* item = nullptr;
-    std::optional<std::filesystem::path> path;
-    if (SUCCEEDED(dialog->GetResult(&item)) && item) {
-        PWSTR name = nullptr;
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
-            path = name;
-            CoTaskMemFree(name);
-        }
-        item->Release();
-    }
-    dialog->Release();
-    return path;
-}
-
-bool persist_settings(HWND owner, const burndot::Settings& draft, const std::filesystem::path& directory) {
-    const std::string language_before = g.settings_data.language;
-    burndot::TimeZone parsed;
-    std::string error;
-    if (!burndot::TimeZone::parse(draft.timezone, parsed, error)) {
-        message_box(owner, widen(error), MB_ICONWARNING);
-        return false;
-    }
-    if (!directory.empty() && directory != g.data_dir) {
-        if (!burndot::write_saved_data_dir(directory, error)) {
-            message_box(owner, widen(error), MB_ICONWARNING);
-            return false;
-        }
-        g.data_dir = directory;
-    }
-    g.settings_data = draft;
-    g.settings_data.language = "zh";
-    ui::ads().language = "zh";
-    ui::ads().folder = g.data_dir;
-    rebuild_fonts();
-    if (!g.data_dir.empty()) {
-        std::string write_error;
-        burndot::save_settings(g.data_dir, g.settings_data, write_error);
-    }
-    if (g.settings_data.language != language_before) relabel_documents();
-    SetWindowPos(g.ball, z_order(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    if (g.panel) SetWindowPos(g.panel, z_order(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    paint_ball();
-    if (g.panel_open) paint_panel();
-    start_refresh();
-    return true;
-}
-
-void prices_changed(const std::filesystem::path& directory) {
-    if (g.data_dir.empty()) g.data_dir = directory;
-    start_refresh();
-}
-
-LRESULT CALLBACK choice_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (dialog_scroll_message(g.choice_ui, message, wparam, lparam)) return 0;
-    if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
-        g.dialog_result = LOWORD(wparam);
-        g.dialog_done = true;
-        return 0;
-    }
-    if (message == WM_CTLCOLOREDIT || message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORLISTBOX)
-        return ui::dark_field(wparam);
-    if (message == WM_ERASEBKGND) return ui::erase_dialog(hwnd, wparam);
-    if (message == WM_DPICHANGED) {
-        g.choice_ui.dpi = HIWORD(wparam);
-        ui::suggested_rect(hwnd, lparam);
-        HFONT next =
-            CreateFontW(-scale_at(15, g.choice_ui.dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, font_family());
-        for (const auto& control : g.choice_ui.controls) {
-            if (control.hwnd) SendMessageW(control.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
-        }
-        if (g.choice_ui.font) DeleteObject(g.choice_ui.font);
-        g.choice_ui.font = next;
-        layout_dialog(g.choice_ui);
-        return 0;
-    }
-    if (message == WM_SIZE) {
-        layout_dialog(g.choice_ui);
-        return 0;
-    }
-    if (message == WM_CLOSE) {
-        g.dialog_result = 3;
-        g.dialog_done = true;
-        return 0;
-    }
-    return DefWindowProcW(hwnd, message, wparam, lparam);
-}
-
-LRESULT color_edit(WPARAM wparam) {
-    SetTextColor(reinterpret_cast<HDC>(wparam), RGB(20, 24, 28));
-    SetBkColor(reinterpret_cast<HDC>(wparam), RGB(248, 246, 242));
-    if (!g.edit_brush) g.edit_brush = CreateSolidBrush(RGB(248, 246, 242));
-    return reinterpret_cast<LRESULT>(g.edit_brush);
-}
-
-LRESULT CALLBACK detail_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == WM_ERASEBKGND) return ui::erase_dialog(hwnd, wparam);
-    if (message == WM_SIZE) {
-        layout_editor(hwnd, g.detail_edit);
-        return 0;
-    }
-    if (message == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
-        if (LOWORD(wparam) == 2 && g.detail_edit) {
-            copy_wide(hwnd, detail_text());
-            message_box(hwnd, trw("copied"));
-        } else if (LOWORD(wparam) == 3) {
-            open_report();
-        } else if (LOWORD(wparam) == 4) {
-            ShowWindow(hwnd, SW_HIDE);
-        }
-        return 0;
-    }
-    if (message == WM_CTLCOLOREDIT) return color_edit(wparam);
-    if (message == WM_DPICHANGED) {
-        ui::suggested_rect(hwnd, lparam);
-        layout_editor(hwnd, g.detail_edit);
-        return 0;
-    }
-    if (message == WM_CLOSE) {
-        ShowWindow(hwnd, SW_HIDE);
-        return 0;
-    }
-    if (message == WM_DESTROY) {
-        if (g.detail == hwnd) {
-            g.detail = nullptr;
-            g.detail_edit = nullptr;
-        }
-    }
-    return DefWindowProcW(hwnd, message, wparam, lparam);
-}
-
-void report_action(HWND hwnd, HWND edit, int id) {
-    if (id == 3) {
-        open_issue_from_edit(edit, hwnd);
-        return;
-    }
-    std::wstring text(static_cast<size_t>(GetWindowTextLengthW(edit)) + 1, L'\0');
-    text.resize(static_cast<size_t>(GetWindowTextW(edit, text.data(), static_cast<int>(text.size()))));
-    copy_wide(hwnd, text);
-    message_box(hwnd, trw("copied"));
-}
-
-int ask_first_run() {
-    g.dialog_done = false;
-    g.dialog_result = 3;
-    g.choice_ui = {};
-    g.choice_ui.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VSCROLL;
-    g.choice_ui.exstyle = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
-    g.choice_ui.content_dip = 280;
-    g.choice_ui.hwnd = CreateWindowExW(g.choice_ui.exstyle, L"BurnDotJisuChoice", trw("title").c_str(),
-                                       g.choice_ui.style, 0, 0, 100, 100, nullptr, nullptr, g.instance, nullptr);
-    ui::dark_caption(g.choice_ui.hwnd);
-    place_dialog(g.choice_ui, 460, 340);
-    g.choice_ui.font =
-        CreateFontW(-scale_at(15, g.choice_ui.dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, font_family());
-    add_control(g.choice_ui, L"STATIC", trw("firstRun"), 0, 16, 16, 420, 128, 0);
-    const char* ids[] = {"chooseFolder", "portable", "noSave"};
-    for (int i = 0; i < 3; ++i) {
-        add_control(g.choice_ui, L"BUTTON", trw(ids[i]), WS_TABSTOP, 16, 156 + i * 40, 420, 32, i + 1);
-    }
-    layout_dialog(g.choice_ui);
-    ShowWindow(g.choice_ui.hwnd, SW_SHOW);
-    MSG message;
-    while (!g.dialog_done) {
-        const BOOL got = GetMessageW(&message, nullptr, 0, 0);
-        if (got == 0) {
-            g.dialog_done = true;
-            PostQuitMessage(static_cast<int>(message.wParam));
-            break;
-        }
-        if (got == -1) break;
-        if (!IsDialogMessageW(g.choice_ui.hwnd, &message)) {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-    }
-    DestroyWindow(g.choice_ui.hwnd);
-    destroy_dialog_font(g.choice_ui);
-    return g.dialog_result;
-}
-
-void choose_data_dir() {
-    const std::string language = "zh";
-    g.settings_data.language = language;
-    g.data_dir = burndot::read_saved_data_dir();
-    if (!g.data_dir.empty()) {
-        g.settings_data = burndot::load_settings(g.data_dir, language);
-        ui::ads().language = "zh";
-        ui::ads().load(g.data_dir);
-        return;
-    }
-    for (;;) {
-        const int choice = ask_first_run();
-        if (choice == 1) {
-            auto folder = pick_folder(nullptr);
-            if (!folder) continue;
-            std::string error;
-            if (!burndot::write_saved_data_dir(*folder, error)) message_box(nullptr, widen(error), MB_ICONWARNING);
-            g.data_dir = *folder;
-            break;
-        }
-        if (choice == 2) {
-            g.data_dir = burndot::portable_data_dir();
-            std::string error;
-            if (!g.data_dir.empty() && !burndot::write_saved_data_dir(g.data_dir, error)) {
-                message_box(nullptr, widen(error), MB_ICONWARNING);
-            }
-            break;
-        }
-        g.data_dir.clear();
-        break;
-    }
-    if (!g.data_dir.empty()) g.settings_data = burndot::load_settings(g.data_dir, language);
-    if (g.settings_data.opacity_percent < 40 || g.settings_data.opacity_percent > 100)
-        g.settings_data.opacity_percent = 100;
-    g.settings_data.language = "zh";
-    ui::ads().language = "zh";
-    ui::ads().load(g.data_dir);
-}
-
-bool persist_ads(HWND, const jisu::Settings& ads, const std::filesystem::path& directory) {
-    if (!directory.empty() && directory != g.data_dir) ui::ads().folder = directory;
-    else ui::ads().folder = g.data_dir;
-    ui::ads().apply_settings(ads, ui::ads().folder);
-    return true;
-}
-
-void open_membership(HWND owner) {
-    ui::ads().folder = g.data_dir;
-    ui::ads().language = "zh";
-    ui::ads().show_membership(owner);
-}
-
-void edit_settings() {
-    ui::SettingsWindow::Host host{persist_settings, pick_folder, prices_changed};
-    host.ads = ui::ads().scheduler.settings;
-    host.persist_ads = persist_ads;
-    host.open_membership = open_membership;
-    g.settings_ui.show(g.ball, g.panel, monitor_for_ball(), dialog_style(), g.settings_data, g.data_dir, g.stats, host);
-    paint_ball();
-    if (g.panel_open)
-        paint_panel();
-    else
-        arm_hide_timer();
-}
-
-void show_menu(HWND hwnd, bool tray) {
-    constexpr int first_campaign = 40;
-    if (g.ball_tip) {
-        SendMessageW(g.ball_tip, TTM_POP, 0, 0);
-        SendMessageW(g.ball_tip, TTM_ACTIVATE, FALSE, 0);
-    }
-    HMENU menu = CreatePopupMenu();
-    if (tray) AppendMenuW(menu, MF_STRING, 5, trw(IsWindowVisible(g.ball) ? "hide" : "show").c_str());
-    AppendMenuW(menu, MF_STRING, 1, trw("refresh").c_str());
-    AppendMenuW(menu, MF_STRING, 2, trw("settings").c_str());
-    AppendMenuW(menu, MF_STRING, 3, trw("resetPosition").c_str());
-    AppendMenuW(menu, MF_STRING, 6, trw("reportProblem").c_str());
-    if (ui::ads().active()) {
-        HMENU previews = CreatePopupMenu();
-        if (previews) {
-            int command = first_campaign;
-            for (const auto& campaign : jisu::popup_catalog()) {
-                const auto label = widen(jisu::tr("zh", campaign.frames.front().title_id));
-                AppendMenuW(previews, MF_STRING, command++, label.c_str());
-            }
-            const UINT flags = MF_POPUP | (ui::ads().arcade ? MF_GRAYED : 0);
-            AppendMenuW(menu, flags, reinterpret_cast<UINT_PTR>(previews), L"广告放映室");
-        }
-        AppendMenuW(menu, MF_STRING, 8, widen(jisu::tr("zh", "arcadeTitle")).c_str());
-        AppendMenuW(menu, MF_STRING, 7, trw("disableAdsNow").c_str());
-    }
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, 4, trw("quit").c_str());
-    POINT point;
-    GetCursorPos(&point);
-    SetForegroundWindow(hwnd);
-    g.menu_open = true;
-    const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, nullptr);
-    g.menu_open = false;
-    DestroyMenu(menu);
-    if (g.ball_tip) SendMessageW(g.ball_tip, TTM_ACTIVATE, TRUE, 0);
-    if (command >= first_campaign && command - first_campaign < static_cast<int>(jisu::popup_catalog().size()))
-        ui::ads().preview_campaign(command - first_campaign);
-    else if (command == 1)
-        start_refresh();
-    else if (command == 2)
-        edit_settings();
-    else if (command == 3)
-        reset_position();
-    else if (command == 6)
-        open_report();
-    else if (command == 8)
-        ui::ads().show_arcade();
-    else if (command == 7)
-        ui::ads().disable_now(g.data_dir);
-    else if (command == 4)
-        DestroyWindow(g.ball);
-    else if (command == 5) {
-        if (IsWindowVisible(g.ball)) {
-            show_panel(false);
-            ShowWindow(g.ball, SW_HIDE);
-        } else {
-            ShowWindow(g.ball, SW_SHOW);
-            show_ball_fully();
-            paint_ball();
-            start_refresh();
-        }
-    }
-}
-
-void add_tray() {
-    g.tray = {};
-    g.tray.cbSize = sizeof(g.tray);
-    g.tray.hWnd = g.ball;
-    g.tray.uID = 1;
-    g.tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-    g.tray.uCallbackMessage = kMsgTray;
-    g.tray.hIcon = g.icon;
-    trw("title").copy(g.tray.szTip, std::size(g.tray.szTip) - 1);
-    g.tray_added = Shell_NotifyIconW(NIM_ADD, &g.tray) == TRUE;
-}
-
-// The tray icon is the application icon from the resources (id 1, see ui/version.rc.in).
-// The drawn amber dot below is the fallback when the resource cannot be loaded.
-HICON make_icon() {
-    if (auto* loaded = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
-                                                      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
-                                                      LR_DEFAULTCOLOR))) {
-        return loaded;
-    }
-    BITMAPV5HEADER header{};
-    header.bV5Size = sizeof(header);
-    header.bV5Width = 16;
-    header.bV5Height = -16;
-    header.bV5Planes = 1;
-    header.bV5BitCount = 32;
-    header.bV5Compression = BI_BITFIELDS;
-    header.bV5RedMask = 0x00FF0000;
-    header.bV5GreenMask = 0x0000FF00;
-    header.bV5BlueMask = 0x000000FF;
-    header.bV5AlphaMask = 0xFF000000;
-    void* bits = nullptr;
-    HDC screen = GetDC(nullptr);
-    HBITMAP color = CreateDIBSection(screen, reinterpret_cast<BITMAPINFO*>(&header), DIB_RGB_COLORS, &bits, nullptr, 0);
-    ReleaseDC(nullptr, screen);
-    if (!color || !bits) return LoadIconW(nullptr, IDI_APPLICATION);
-    auto* pixels = static_cast<std::uint32_t*>(bits);
-    for (int y = 0; y < 16; ++y) {
-        for (int x = 0; x < 16; ++x) {
-            const int dx = x - 7;
-            const int dy = y - 7;
-            pixels[y * 16 + x] = (dx * dx + dy * dy <= 36) ? 0xFFE0A106u : 0;
-        }
-    }
-    HBITMAP mask = CreateBitmap(16, 16, 1, 1, nullptr);
-    ICONINFO info{};
-    info.fIcon = TRUE;
-    info.hbmColor = color;
-    info.hbmMask = mask;
-    HICON icon = CreateIconIndirect(&info);
-    DeleteObject(color);
-    DeleteObject(mask);
-    return icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
-}
+}  // namespace
 
 // DefWindowProc also sends WM_PRINTCLIENT for a WM_PRINT request with PRF_CLIENT.
 // Layered windows already have their client pixels in the top-down composition DIB.
@@ -1568,12 +133,34 @@ LRESULT CALLBACK print_layered_frame(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, 
 }
 
 LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message != 0 && message == show_card_message()) {
+        ShowWindow(g.ball, SW_SHOW);
+        if (g.panel_open)
+            SetForegroundWindow(g.panel);
+        else
+            show_panel(true);
+        return 0;
+    }
     switch (message) {
         case WM_RBUTTONUP:
             show_menu(hwnd, false);
             return 0;
+        case WM_SYSCOLORCHANGE:
+            // The system colours changed, for example another high contrast theme was chosen.
+            repaint_colors();
+            return 0;
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
+            if (message == WM_SETTINGCHANGE && lparam &&
+                std::wcscmp(reinterpret_cast<const wchar_t*>(lparam), L"ImmersiveColorSet") == 0) {
+                apply_theme();
+                return 0;
+            }
+            // High contrast was switched on or off: it replaces the palette with system colours.
+            if (message == WM_SETTINGCHANGE && wparam == SPI_SETHIGHCONTRAST) {
+                repaint_colors();
+                return 0;
+            }
             if (message == WM_SETTINGCHANGE && wparam != SPI_SETWORKAREA) break;
             follow_monitors();
             ui::ads().reclamp();
@@ -1583,45 +170,27 @@ LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
             if (ui::access_wm_getobject(hwnd, wparam, lparam, result)) return result;
             break;
         }
-        case WM_DPICHANGED: {
-            g.dpi = HIWORD(wparam);
-            rebuild_fonts();
-            const auto work = work_of(monitor_for_ball());
-            g.spot = burndot::restore_ball(work, g.spot.x, g.spot.y, ball_size_px());
-            burndot::BallSpot placed = g.spot;
-            if (g.hidden && g.spot.docked) placed = burndot::half_hide_ball(work, g.spot, ball_size_px());
-            move_ball(placed.x, placed.y, true);
+        case WM_DPICHANGED:
+            ball_dpi_changed(HIWORD(wparam));
             ui::ads().reclamp();
             return 0;
-        }
         case WM_TIMER:
             if (wparam == kAnimTimer)
-                step_animation();
-            else if (wparam == kHideTimer) {
-                KillTimer(hwnd, kHideTimer);
+                apply_ball(burndot::animation_tick(g.ball_state, ball_input(), burndot::kBallAnimStepMs));
+            else if (wparam == kHideTimer)
                 begin_half_hide();
-            } else if (wparam == kDwellTimer) {
-                KillTimer(hwnd, kDwellTimer);
-                if (!g.ball_ui.dragging && g.ball) {
-                    RECT window{};
-                    GetWindowRect(g.ball, &window);
-                    const auto work = work_of(MonitorFromWindow(g.ball, MONITOR_DEFAULTTONEAREST));
-                    const auto plan =
-                        burndot::plan_rest(work, window.left, window.top, ball_size_px(), burndot::kSnapDwellMs);
-                    g.spot = plan.spot;
-                    if (plan.action == burndot::RestAction::Snap)
-                        animate_to(plan.spot.x, plan.spot.y, false);
-                    else {
-                        move_ball(plan.spot.x, plan.spot.y, true);
-                        remember_position();
-                    }
-                }
-            } else if (wparam == kProgressTimer) {
+            else if (wparam == kDwellTimer)
+                end_dwell();
+            else if (wparam == kIdleTimer)
+                apply_ball(burndot::idle_elapsed(g.ball_state, ball_input()));
+            else if (wparam == kFadeTimer)
+                fade_ball_tick();
+            else if (wparam == kProgressTimer) {
                 const auto& input = g.card.input;
                 const auto on_promo = [](int id) { return id == kHitPanelPromo || id == kHitDisablePromo; };
                 ui::ads().tick(on_promo(input.press) || on_promo(input.focus) || on_promo(input.hover));
-                if (g.loading) paint_ball();
-                if (g.panel_open && (g.loading || ui::ads().active())) paint_panel();
+                if (g.refresh.loading) paint_ball();
+                if (g.panel_open && (g.refresh.loading || ui::ads().active())) paint_panel();
             } else if (wparam == kClockTimer) {
                 if (g.panel_open) paint_panel();
             } else if (wparam == kRefreshTimer && IsWindowVisible(hwnd)) {
@@ -1640,7 +209,7 @@ LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
             }
             return 0;
         case WM_DESTROY:
-            g.closing = true;
+            g.refresh = burndot::closing(g.refresh).state;
             g.scan_stop.store(true);
             if (g.worker.joinable()) g.worker.join();
             if (g.tray_added) {
@@ -1648,7 +217,6 @@ LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
                 g.tray_added = false;
             }
             if (g.panel) DestroyWindow(g.panel);
-            if (g.detail) DestroyWindow(g.detail);
             if (g.report_window) DestroyWindow(g.report_window);
             PostQuitMessage(0);
             return 0;
@@ -1656,157 +224,6 @@ LRESULT CALLBACK ball_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam
             break;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);
-}
-
-bool ask_custom_dates(int& from, int& until) {
-    g.dialog_done = false;
-    g.dialog_result = 0;
-    g.choice_ui = {};
-    g.choice_ui.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VSCROLL;
-    g.choice_ui.exstyle = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
-    g.choice_ui.content_dip = 220;
-    g.choice_ui.hwnd = CreateWindowExW(g.choice_ui.exstyle, L"BurnDotJisuChoice", trw("customRange").c_str(),
-                                       g.choice_ui.style, 0, 0, 100, 100, g.panel, nullptr, g.instance, nullptr);
-    ui::dark_caption(g.choice_ui.hwnd);
-    place_dialog(g.choice_ui, 420, 220);
-    g.choice_ui.font =
-        CreateFontW(-scale_at(15, g.choice_ui.dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, font_family());
-    add_control(g.choice_ui, L"STATIC", trw("fromDate"), 0, 16, 16, 80, 22, 0);
-    add_control(g.choice_ui, L"STATIC", trw("toDate"), 0, 16, 56, 80, 22, 0);
-    HWND from_edit =
-        add_control(g.choice_ui, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 100, 14, 280, 24, 10);
-    HWND to_edit =
-        add_control(g.choice_ui, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 100, 54, 280, 24, 11);
-    auto show_date = [](int ymd) {
-        if (ymd < 10000101) return std::wstring();
-        wchar_t buf[16];
-        std::swprintf(buf, 16, L"%04d-%02d-%02d", ymd / 10000, (ymd / 100) % 100, ymd % 100);
-        return std::wstring(buf);
-    };
-    SetWindowTextW(from_edit, show_date(from).c_str());
-    SetWindowTextW(to_edit, show_date(until).c_str());
-    add_control(g.choice_ui, L"BUTTON", trw("apply"), WS_TABSTOP | BS_DEFPUSHBUTTON, 180, 110, 100, 30, 1);
-    add_control(g.choice_ui, L"BUTTON", trw("close"), WS_TABSTOP, 290, 110, 100, 30, 2);
-    layout_dialog(g.choice_ui);
-    ShowWindow(g.choice_ui.hwnd, SW_SHOW);
-    bool ok = false;
-    MSG message;
-    for (;;) {
-        g.dialog_done = false;
-        while (!g.dialog_done) {
-            const BOOL got = GetMessageW(&message, nullptr, 0, 0);
-            if (got == 0) {
-                g.dialog_done = true;
-                PostQuitMessage(static_cast<int>(message.wParam));
-                break;
-            }
-            if (got == -1) break;
-            if (ui::ads().route_ad_message(message)) continue;
-            if (!IsDialogMessageW(g.choice_ui.hwnd, &message)) {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
-        }
-        if (g.dialog_result != 1) break;
-        wchar_t left[32];
-        wchar_t right[32];
-        GetWindowTextW(from_edit, left, 32);
-        GetWindowTextW(to_edit, right, 32);
-        int parsed_from = 0;
-        int parsed_until = 0;
-        if (burndot::parse_ymd(narrow(left), parsed_from) && burndot::parse_ymd(narrow(right), parsed_until)) {
-            from = parsed_from;
-            until = parsed_until;
-            ok = true;
-            break;
-        }
-        message_box(g.choice_ui.hwnd, trw("badDate"), MB_ICONWARNING);
-    }
-    DestroyWindow(g.choice_ui.hwnd);
-    destroy_dialog_font(g.choice_ui);
-    return ok;
-}
-
-void choose_more_range(HWND hwnd) {
-    HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, 1, trw("yesterday").c_str());
-    AppendMenuW(menu, MF_STRING, 2, trw("last7").c_str());
-    AppendMenuW(menu, MF_STRING, 3, trw("last30").c_str());
-    AppendMenuW(menu, MF_STRING, 4, trw("thisYear").c_str());
-    AppendMenuW(menu, MF_STRING, 5, trw("allRange").c_str());
-    AppendMenuW(menu, MF_STRING, 6, trw("customRange").c_str());
-    POINT point;
-    GetCursorPos(&point);
-    SetForegroundWindow(hwnd);
-    g.menu_open = true;
-    const int command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, nullptr);
-    g.menu_open = false;
-    DestroyMenu(menu);
-    g.card.input.press = g.card.input.hover = 0;
-    paint_panel();
-    if (command == 1)
-        g.view = burndot::PanelPeriod::Yesterday;
-    else if (command == 2)
-        g.view = burndot::PanelPeriod::Last7;
-    else if (command == 3)
-        g.view = burndot::PanelPeriod::Last30;
-    else if (command == 4)
-        g.view = burndot::PanelPeriod::ThisYear;
-    else if (command == 5)
-        g.view = burndot::PanelPeriod::All;
-    else if (command == 6) {
-        int from = g.custom_from;
-        int until = g.custom_until;
-        if (!ask_custom_dates(from, until)) return;
-        g.custom_from = from;
-        g.custom_until = until;
-        g.view = burndot::PanelPeriod::Custom;
-    } else {
-        return;
-    }
-    paint_panel();
-}
-
-void activate_panel(HWND hwnd, int hit) {
-    if (hit == 2)
-        start_refresh();
-    else if (hit == 3)
-        edit_settings();
-    else if (hit == 4)
-        show_panel(false);
-    else if (hit >= 10 && hit < 13) {
-        g.view = hit == 11   ? burndot::PanelPeriod::ThisWeek
-                 : hit == 12 ? burndot::PanelPeriod::ThisMonth
-                             : burndot::PanelPeriod::Today;
-        g.card.reset_scroll();
-        place_panel_window();
-    } else if (hit == 16) {
-        choose_more_range(hwnd);
-    } else if (hit >= 17 && hit <= 19) {
-        const char* mode = hit == 18 ? "calculate" : hit == 19 ? "display" : "auto";
-        if (g.settings_data.cost_mode != mode) {
-            g.settings_data.cost_mode = mode;
-            if (!g.data_dir.empty()) {
-                std::string error;
-                burndot::save_settings(g.data_dir, g.settings_data, error);
-            }
-            start_refresh();
-        }
-    } else if (hit >= 20 && hit < 20 + burndot::kSourceCount) {
-        const int row = hit - 19;
-        g.expanded = g.expanded == row ? 0 : row;
-        place_panel_window();
-    } else if (hit == 30 || hit == 31 || hit == 32 || hit == 33) {
-        open_details();
-    } else if (hit == kHitPanelPromo) {
-        ui::ads().preview_campaign(ui::ads().panel_campaign);
-    } else if (hit == kHitDisablePromo) {
-        ui::ads().disable_now(g.data_dir);
-    } else if (hit == jisu::kHitClean || hit == jisu::kHitBoost) {
-        ui::ads().on_panel_hit(hit);
-        paint_panel();
-    }
 }
 
 void register_classes() {
@@ -1840,14 +257,6 @@ void register_classes() {
     choice.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
     choice.lpszClassName = L"BurnDotJisuChoice";
     RegisterClassExW(&choice);
-    WNDCLASSEXW detail{};
-    detail.cbSize = sizeof(detail);
-    detail.lpfnWndProc = detail_proc;
-    detail.hInstance = g.instance;
-    detail.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    detail.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    detail.lpszClassName = L"BurnDotJisuDetail";
-    RegisterClassExW(&detail);
     WNDCLASSEXW report{};
     report.cbSize = sizeof(report);
     g.report.action = report_action;
@@ -1861,23 +270,80 @@ void register_classes() {
 
 using ui::enable_dpi_awareness;
 
+namespace {
+
+struct RunningBall {
+    std::wstring exe;
+    HWND found = nullptr;
+};
+
+BOOL CALLBACK find_running_ball(HWND hwnd, LPARAM data) {
+    auto& search = *reinterpret_cast<RunningBall*>(data);
+    wchar_t klass[32]{};
+    if (!GetClassNameW(hwnd, klass, 32) || std::wcscmp(klass, L"BurnDotJisuBall") != 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) return TRUE;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return TRUE;
+    std::wstring path(32768, L'\0');
+    DWORD length = static_cast<DWORD>(path.size());
+    const bool named = QueryFullProcessImageNameW(process, 0, path.data(), &length) != 0;
+    CloseHandle(process);
+    if (named && CompareStringOrdinal(path.c_str(), static_cast<int>(length), search.exe.c_str(),
+                                      static_cast<int>(search.exe.size()), TRUE) == CSTR_EQUAL) {
+        search.found = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// One burndot.exe per program folder (see single_instance_name). Returns true when another copy
+// from this folder is already running: it is asked to show its card, and this process quits.
+bool hand_off_to_running_copy() {
+    const auto exe = burndot::executable_path();
+    if (exe.empty()) return false;
+    const std::wstring name = widen(burndot::single_instance_name(exe.parent_path()));
+    // The first copy keeps its handle open until it exits; Windows then removes the mutex.
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, name.c_str());
+    if (!mutex || GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    CloseHandle(mutex);
+    RunningBall search{exe.wstring()};
+    EnumWindows(find_running_ball, reinterpret_cast<LPARAM>(&search));
+    // No ball yet (the other copy is still on its first-run question): just quit.
+    if (search.found) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(search.found, &pid);
+        AllowSetForegroundWindow(pid);
+        PostMessageW(search.found, show_card_message(), 0, 0);
+    }
+    return true;
+}
+
+}  // namespace
+
 int run_ui(HINSTANCE instance) {
     g.instance = instance;
+    if (hand_off_to_running_copy()) return 0;
     enable_dpi_awareness();
     g.dpi = dpi_for_monitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    // Settings are not loaded yet, so the first-run question follows the system; choose_data_dir()
+    // loads the Theme setting and the palette is set again below.
+    ui::theme::use_light(theme_wanted_light());
     if (HMODULE themes = LoadLibraryW(L"uxtheme.dll")) {
-        using SetPreferredAppMode = int(WINAPI*)(int);
-        using FlushMenuThemes = void(WINAPI*)();
-        auto set_mode = ui::function_cast<SetPreferredAppMode>(GetProcAddress(themes, MAKEINTRESOURCEA(135)));
-        auto flush = ui::function_cast<FlushMenuThemes>(GetProcAddress(themes, MAKEINTRESOURCEA(136)));
-        if (set_mode) set_mode(2);
-        if (flush) flush();
+        set_app_mode = ui::function_cast<SetPreferredAppMode>(GetProcAddress(themes, MAKEINTRESOURCEA(135)));
+        flush_menu_themes = ui::function_cast<FlushMenuThemes>(GetProcAddress(themes, MAKEINTRESOURCEA(136)));
+        theme_menus();
     }
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES | ICC_WIN95_CLASSES};
     InitCommonControlsEx(&controls);
     register_classes();
     choose_data_dir();
+    load_skin_setting();
+    ui::theme::use_skin(g.skin);
+    ui::theme::use_light(theme_wanted_light());
+    theme_menus();
     if (FAILED(
             D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, IID_ID2D1Factory, reinterpret_cast<void**>(&g.d2d)))) {
         message_box(nullptr, trw("graphicsUnavailable"), MB_ICONERROR);
@@ -1889,45 +355,27 @@ int run_ui(HINSTANCE instance) {
     rebuild_fonts();
     g.icon = make_icon();
     g.screen = GetDC(nullptr);
-    place_ball_from_settings();
+    g.ball_state.spot = place_ball_from_settings();
     const int size = ball_size_px();
-    g.ball_ui.begin_drag = [](HWND hwnd) {
-        KillTimer(hwnd, kHideTimer);
-        KillTimer(hwnd, kDwellTimer);
-        KillTimer(hwnd, kAnimTimer);
-        g.animating = g.anim_hide = false;
-        if (g.hidden) {
-            g.hidden = false;
-            move_ball(g.spot.x, g.spot.y, false);
-        }
-    };
-    g.ball_ui.enter = [] {
-        if (g.hidden) show_ball_fully();
-    };
-    g.ball_ui.leave = arm_hide_timer;
+    g.ball_ui.begin_drag = [](HWND) { press_ball(); };
+    g.ball_ui.enter = [] { apply_ball(burndot::pointer_entered(g.ball_state, ball_input())); };
+    g.ball_ui.leave = [] { apply_ball(burndot::pointer_left(g.ball_state, ball_input())); };
     g.ball_ui.click = [] { show_panel(!g.panel_open); };
     g.ball_ui.move = [](int x, int y) { move_ball(x, y, true); };
     g.ball_ui.drop = release_ball;
     g.ball_ui.repaint = paint_ball;
     g.ball_ui.app_proc = ball_proc;
     g.ball = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"BurnDotJisuBall", trw("title").c_str(),
-                             WS_POPUP, g.spot.x, g.spot.y, size, size, nullptr, nullptr, instance, &g.ball_ui);
+                             WS_POPUP, g.ball_state.spot.x, g.ball_state.spot.y, size, size, nullptr, nullptr, instance,
+                             &g.ball_ui);
     SetWindowSubclass(g.ball, print_layered_frame, 1, reinterpret_cast<DWORD_PTR>(&g.ball_surface));
     ui::accessible_property(g.ball, nullptr, ROLE_SYSTEM_PUSHBUTTON);
     g.card.activate = activate_panel;
+    g.card.drag_begin = begin_pair_drag;
+    g.card.drag_move = move_pair;
+    g.card.drag_end = end_pair_drag;
+    g.card.dpi_changed = card_dpi_changed;
     g.card.repaint = paint_panel;
-    g.card.keep_open = [] {
-        if (g.menu_open || g.settings_ui.hwnd) return true;
-        if (g.choice_ui.hwnd && IsWindowVisible(g.choice_ui.hwnd)) return true;
-        if (g.detail && IsWindowVisible(g.detail)) return true;
-        if (g.report.hwnd && IsWindowVisible(g.report.hwnd)) return true;
-        if (ui::ads().membership && IsWindowVisible(ui::ads().membership)) return true;
-        if (ui::ads().splash && IsWindowVisible(ui::ads().splash)) return true;
-        for (const auto& popup : ui::ads().popups) {
-            if (popup && IsWindowVisible(popup)) return true;
-        }
-        return GetForegroundWindow() == g.ball;
-    };
     g.card.copy_text = [] {
         prepare_card();
         std::wstring text = trw("title");
@@ -1974,25 +422,20 @@ int run_ui(HINSTANCE instance) {
         SendMessageW(g.ball_tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
         SendMessageW(g.ball_tip, TTM_SETDELAYTIME, TTDT_INITIAL, 500);
         SendMessageW(g.ball_tip, TTM_SETMAXTIPWIDTH, 0, 420);
-        SendMessageW(g.ball_tip, TTM_SETTIPBKCOLOR, RGB(0x16, 0x1D, 0x27), 0);
-        SendMessageW(g.ball_tip, TTM_SETTIPTEXTCOLOR, RGB(0xF4, 0xF1, 0xEA), 0);
+        theme_ball_tip();
         SetWindowTheme(g.ball_tip, L"", L"");
     }
     paint_ball();
     ShowWindow(g.ball, SW_SHOW);
-    arm_hide_timer();
+    apply_ball(burndot::ball_started(g.ball_state, ball_input()));
     SetTimer(g.ball, kProgressTimer, 150, nullptr);
     SetTimer(g.ball, kRefreshTimer, 60000, nullptr);
-    ui::ads().language = "zh";
-    ui::ads().folder = g.data_dir;
     ui::ads().attach(g.ball, g.panel, g.instance, g.dwrite);
     ui::ads().on_ads_changed = [] {
-        if (g.settings_ui.hwnd) {
-            g.settings_ui.host.ads = ui::ads().scheduler.settings;
-            g.settings_ui.sync_ads();
-        }
-        if (!ui::ads().active() && (g.card.input.focus == kHitPanelPromo || g.card.input.focus == kHitDisablePromo))
+        if (g.settings_ui.hwnd) g.settings_ui.refresh();
+        if (!ui::ads().active() && g.card.input.focus >= jisu::kHitClean)
             g.card.input.focus = static_cast<int>(burndot::PanelHit::Refresh);
+        measure_card_height();
         paint_ball();
         if (g.panel_open) place_panel_window();
     };
@@ -2001,11 +444,9 @@ int run_ui(HINSTANCE instance) {
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0)) {
         if (ui::ads().route_ad_message(message)) continue;
-        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
-            if (ui::ads().handle_escape()) continue;
-        }
+        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE && ui::ads().handle_escape()) continue;
         HWND document = GetAncestor(message.hwnd, GA_ROOT);
-        if (document && (document == g.detail || document == g.report.hwnd)) {
+        if (document && document == g.report.hwnd) {
             if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE) {
                 ShowWindow(document, SW_HIDE);
                 continue;
@@ -2015,12 +456,13 @@ int run_ui(HINSTANCE instance) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-    ui::ads().shutdown();
-    g.closing = true;
+    g.refresh = burndot::closing(g.refresh).state;
     g.scan_stop.store(true);
     if (g.worker.joinable()) g.worker.join();
     Snapshot* leftover = g.pending.exchange(nullptr);
     delete leftover;
+    ui::ads().shutdown();
+    ui::release_panel_promo_resources();
     release_format(g.ball_font);
     release_format(g.ball_caption_font);
     release_format(g.title_font);
@@ -2028,15 +470,16 @@ int run_ui(HINSTANCE instance) {
     release_format(g.body_font);
     release_format(g.small_font);
     release_format(g.tag_font);
+    release_format(g.strong_font);
+    release_format(g.icon_font);
     g.panel_colors.clear();
-    ui::release_panel_promo_resources();
+    g.pixel_text.release();
     g.panel_surface.reset();
     g.ball_surface.reset();
     if (g.dwrite) g.dwrite->Release();
     if (g.d2d) g.d2d->Release();
     if (g.screen) ReleaseDC(nullptr, g.screen);
     if (g.icon) DestroyIcon(g.icon);
-    if (g.edit_brush) DeleteObject(g.edit_brush);
     if (SUCCEEDED(com)) CoUninitialize();
     return 0;
 }
@@ -2047,21 +490,25 @@ void write_inherited(HANDLE handle, const char* text) {
     WriteFile(handle, text, static_cast<DWORD>(std::strlen(text)), &written, nullptr);
 }
 
-}  // namespace
+}  // namespace app
 
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
+    // DLLs loaded at run time (COM, WIC, Direct2D helpers) come from System32 only, never from the
+    // folder the zip was extracted to. Imports resolved before WinMain are covered by
+    // /DEPENDENTLOADFLAG in CMakeLists.txt.
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     int argc = 0;
     LPWSTR* wide = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (wide) LocalFree(wide);
-    // Commands belong to burndot-jisu-cli.exe. This process never attaches a console
+    // Commands belong to burndot-cli.exe. This process never attaches a console
     // and never rebinds stdout. One WriteFile is only the hint, and only when the
     // parent already handed us a standard handle (a redirect). No message box.
     if (burndot::gui_exe_has_cli_args(argc)) {
         const HANDLE out_handle = GetStdHandle(STD_OUTPUT_HANDLE);
         const HANDLE err_handle = GetStdHandle(STD_ERROR_HANDLE);
-        write_inherited(out_handle, burndot::kGuiCliHint);
-        if (err_handle != out_handle) write_inherited(err_handle, burndot::kGuiCliHint);
+        app::write_inherited(out_handle, burndot::kGuiCliHint);
+        if (err_handle != out_handle) app::write_inherited(err_handle, burndot::kGuiCliHint);
         return 1;
     }
-    return run_ui(instance);
+    return app::run_ui(instance);
 }

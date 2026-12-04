@@ -1,6 +1,15 @@
 #include "test_runner.hpp"
 
-#include "burndot/burndot.hpp"
+#include "burndot/ball_readout.hpp"
+#include "burndot/diagnose.hpp"
+#include "burndot/i18n.hpp"
+#include "burndot/pricing.hpp"
+#include "burndot/record.hpp"
+#include "burndot/report.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/settings.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -281,7 +290,8 @@ TEST(diagnose_uses_crlf_and_the_problem_report_is_scrubbed) {
     scan.sources[0].parse_ms = 4.0;
     scan.searched.push_back({burndot::Source::Claude, "/home/alice/.claude/projects", true, 3});
     burndot::Warning warning{"/home/alice/.claude/projects/chat.jsonl",
-                                "alice said: please keep this transcript of the conversation"};
+                             "alice said: please keep this transcript of the conversation",
+                             burndot::WarningKind::Info};
     const std::string diagnose = burndot::format_diagnose(scan, {warning}, "en");
     CHECK(!diagnose.empty());
     CHECK(diagnose.find("\r\n") != std::string::npos);
@@ -316,9 +326,9 @@ TEST(cache_is_not_written_until_a_data_folder_is_chosen) {
         "tokens\":1}}}\n";
     write_file(root / "projects" / "p" / "a.jsonl", line);
     burndot::LoadOptions options;
-    options.discover.claude_roots = {root};
-    options.discover.load_codex = false;
-    options.discover.load_grok = false;
+    options.discover.roots_of(burndot::Source::Claude) = {root};
+    options.discover.set_loaded(burndot::Source::Codex, false);
+    options.discover.set_loaded(burndot::Source::Grok, false);
     options.use_cache = true;
     auto first = burndot::load_usage(options);
     CHECK_EQ(first.records.size(), 1u);
@@ -340,17 +350,6 @@ TEST(cache_is_not_written_until_a_data_folder_is_chosen) {
     auto again = burndot::load_usage(options);
     CHECK_EQ(again.records.size(), 2u);
     std::filesystem::remove_all(root);
-}
-
-TEST(price_update_refuses_to_write_or_use_plain_http) {
-    auto refused = burndot::update_prices({}, burndot::default_price_url());
-    CHECK(!refused.ok);
-    CHECK(refused.message.find("数据文件夹") != std::string::npos);
-    auto http = burndot::update_prices(std::filesystem::temp_directory_path() / "burndot-should-not-write",
-                                          "http://example.com/prices.json");
-    CHECK(!http.ok);
-    CHECK(http.message.find("https") != std::string::npos);
-    CHECK(!std::filesystem::exists(std::filesystem::temp_directory_path() / "burndot-should-not-write"));
 }
 
 TEST(settings_strings_exist_in_english_and_chinese) {
@@ -388,38 +387,93 @@ TEST(saved_icon_face_loads_as_today_cost) {
     std::filesystem::remove_all(root);
 }
 
-TEST(warning_kinds_split_partial_cache_and_skipped) {
-    burndot::Warning torn;
-    torn.message = "A truncated zstd frame was dropped after the prefix";
-    burndot::classify_warning(torn);
-    CHECK(torn.kind == burndot::WarningKind::Partial);
-    burndot::Warning early;
-    early.message = "The log ended early";
-    burndot::classify_warning(early);
-    CHECK(early.kind == burndot::WarningKind::Partial);
-    burndot::Warning skipped_line;
-    skipped_line.message = "Torn last line was skipped";
-    burndot::classify_warning(skipped_line);
-    CHECK(skipped_line.kind == burndot::WarningKind::Skipped);
-    burndot::Warning cache;
-    cache.message = "Could not write the usage cache";
-    burndot::classify_warning(cache);
-    CHECK(cache.kind == burndot::WarningKind::Cache);
-    burndot::Warning folder;
-    folder.message = "Could not create the cache folder";
-    burndot::classify_warning(folder);
-    CHECK(folder.kind == burndot::WarningKind::Cache);
-    burndot::Warning unreadable;
-    unreadable.message = "Could not read file";
-    burndot::classify_warning(unreadable);
-    CHECK(unreadable.kind == burndot::WarningKind::Skipped);
+TEST(idle_opacity_defaults_to_70_and_carries_over_a_chosen_opacity) {
+    auto root = scratch("idle");
+    write_file(root / "settings.json", "{\"language\":\"en\"}\n");
+    CHECK_EQ(burndot::load_settings(root).opacity_percent, 70);
+    // The old key: 100 was its default, so it takes the new default; a lower choice carries over.
+    write_file(root / "settings.json", "{\"opacity\":100}\n");
+    CHECK_EQ(burndot::load_settings(root).opacity_percent, 70);
+    write_file(root / "settings.json", "{\"opacity\":60}\n");
+    CHECK_EQ(burndot::load_settings(root).opacity_percent, 60);
+    write_file(root / "settings.json", "{\"opacity\":10}\n");
+    CHECK_EQ(burndot::load_settings(root).opacity_percent, 40);
+    // The new key wins and keeps 100 (never fade).
+    write_file(root / "settings.json", "{\"opacity\":60,\"idleOpacity\":100}\n");
+    CHECK_EQ(burndot::load_settings(root).opacity_percent, 100);
+    burndot::Settings settings;
+    settings.opacity_percent = 55;
+    std::string error;
+    CHECK(burndot::save_settings(root, settings, error));
+    CHECK_EQ(burndot::load_settings(root).opacity_percent, 55);
+    std::filesystem::remove_all(root);
+}
+
+TEST(theme_setting_round_trips_and_defaults_to_system) {
+    auto root = scratch("theme");
+    write_file(root / "settings.json", "{\"language\":\"en\"}\n");
+    CHECK_EQ(burndot::load_settings(root).theme, "system");
+    write_file(root / "settings.json", "{\"theme\":\"sepia\"}\n");
+    CHECK_EQ(burndot::load_settings(root).theme, "system");
+    write_file(root / "settings.json", "{\"theme\":7}\n");
+    CHECK_EQ(burndot::load_settings(root).theme, "system");
+    std::string error;
+    for (const char* name : {"system", "dark", "light"}) {
+        burndot::Settings settings;
+        settings.theme = name;
+        CHECK(burndot::save_settings(root, settings, error));
+        CHECK_EQ(burndot::load_settings(root).theme, name);
+    }
+    burndot::Settings odd;
+    odd.theme = "Dark";
+    CHECK(burndot::save_settings(root, odd, error));
+    CHECK_EQ(burndot::load_settings(root).theme, "system");
+    std::filesystem::remove_all(root);
+}
+
+TEST(skin_setting_round_trips_and_defaults_to_bite) {
+    auto root = scratch("skin");
+    write_file(root / "settings.json", "{\"language\":\"en\"}\n");
+    CHECK_EQ(burndot::load_settings(root).skin, "bite");
+    write_file(root / "settings.json", "{\"skin\":\"vapor\"}\n");
+    CHECK_EQ(burndot::load_settings(root).skin, "bite");
+    write_file(root / "settings.json", "{\"skin\":3}\n");
+    CHECK_EQ(burndot::load_settings(root).skin, "bite");
+    std::string error;
+    for (const char* name : {"bite", "pixel"}) {
+        burndot::Settings settings;
+        settings.skin = name;
+        CHECK(burndot::save_settings(root, settings, error));
+        CHECK_EQ(burndot::load_settings(root).skin, name);
+    }
+    burndot::Settings odd;
+    odd.skin = "Pixel";
+    CHECK(burndot::save_settings(root, odd, error));
+    CHECK_EQ(burndot::load_settings(root).skin, "bite");
+    std::filesystem::remove_all(root);
+}
+
+TEST(theme_choice_picks_the_palette) {
+    using burndot::ThemeChoice;
+    CHECK(!burndot::theme_is_light(ThemeChoice::System, false));
+    CHECK(burndot::theme_is_light(ThemeChoice::System, true));
+    CHECK(!burndot::theme_is_light(ThemeChoice::Dark, false));
+    CHECK(!burndot::theme_is_light(ThemeChoice::Dark, true));
+    CHECK(burndot::theme_is_light(ThemeChoice::Light, false));
+    CHECK(burndot::theme_is_light(ThemeChoice::Light, true));
+    CHECK(burndot::theme_choice_from_name("dark") == ThemeChoice::Dark);
+    CHECK(burndot::theme_choice_from_name("light") == ThemeChoice::Light);
+    CHECK(burndot::theme_choice_from_name("") == ThemeChoice::System);
+    CHECK_EQ(std::string(burndot::theme_choice_name(ThemeChoice::System)), "system");
+}
+
+TEST(a_scan_exception_is_a_failed_warning) {
     burndot::ScanStats scan;
     std::vector<burndot::Warning> warnings;
     burndot::note_scan_exception(scan, warnings, "boom");
     CHECK(scan.failed);
     CHECK_EQ(warnings.size(), 1u);
     CHECK(warnings[0].kind == burndot::WarningKind::Failed);
-    CHECK(warnings[0].kind_set);
 }
 
 TEST(source_status_and_diagnose_name_unpriced_models) {
@@ -432,11 +486,11 @@ TEST(source_status_and_diagnose_name_unpriced_models) {
     write_file(root / "projects" / "p" / "a.jsonl", line);
     burndot::LoadOptions options;
     options.discover.home = (root / "no-such-home").string();
-    options.discover.claude_roots = {root};
-    options.discover.codex_roots = {root / "empty-claude"};
-    options.discover.load_grok = false;
-    options.discover.load_pi = false;
-    options.discover.load_dsh = false;
+    options.discover.roots_of(burndot::Source::Claude) = {root};
+    options.discover.roots_of(burndot::Source::Codex) = {root / "empty-claude"};
+    options.discover.set_loaded(burndot::Source::Grok, false);
+    options.discover.set_loaded(burndot::Source::Pi, false);
+    options.discover.set_loaded(burndot::Source::Dsh, false);
     options.use_cache = false;
     options.parse_threads = 1;
     auto loaded = burndot::load_usage(options);
@@ -458,14 +512,47 @@ TEST(source_status_and_diagnose_name_unpriced_models) {
     auto missing = scratch("missing-folder");
     burndot::LoadOptions gone;
     gone.discover.home = missing.string();
-    gone.discover.load_codex = false;
-    gone.discover.load_grok = false;
-    gone.discover.load_pi = false;
-    gone.discover.load_dsh = false;
+    gone.discover.set_loaded(burndot::Source::Codex, false);
+    gone.discover.set_loaded(burndot::Source::Grok, false);
+    gone.discover.set_loaded(burndot::Source::Pi, false);
+    gone.discover.set_loaded(burndot::Source::Dsh, false);
     gone.use_cache = false;
     auto empty = burndot::load_usage(gone);
     CHECK(empty.scan.sources[0].status == burndot::SourceStatus::FolderMissing);
     std::filesystem::remove_all(missing);
+}
+
+TEST(counted_strings_use_the_singular_for_one) {
+    CHECK_EQ(burndot::tr_count("en", "unpricedCount", 1), std::string("1 model has no price. Its cost shows as $0."));
+    CHECK_EQ(burndot::tr_count("en", "unpricedCount", 2),
+             std::string("2 models have no price. Their cost shows as $0."));
+    CHECK_EQ(burndot::tr_count("en", "unpricedCount", 0),
+             std::string("0 models have no price. Their cost shows as $0."));
+    CHECK_EQ(burndot::tr_count("en", "skippedCount", 1), std::string("1 log was skipped"));
+    CHECK_EQ(burndot::tr_count("en", "skippedCount", 4), std::string("4 logs were skipped"));
+    CHECK_EQ(burndot::tr_count("en", "partialLogs", 1), std::string("1 log was only partly read"));
+    CHECK_EQ(burndot::tr_count("en", "partialLogs", 3), std::string("3 logs were only partly read"));
+    CHECK_EQ(burndot::tr_count("en", "filesCount", 1), std::string("1 file"));
+    CHECK_EQ(burndot::tr_count("en", "filesCount", 12), std::string("12 files"));
+    // Chinese has one form; the singular entries repeat it.
+    CHECK_EQ(burndot::tr_count("zh", "skippedCount", 1), std::string("1 个日志被跳过"));
+    CHECK_EQ(burndot::tr_count("zh", "skippedCount", 5), std::string("5 个日志被跳过"));
+    CHECK_EQ(burndot::tr_count("zh", "unpricedCount", 1), std::string("1 个模型没有价格，费用显示为 $0。"));
+    // A string without a singular entry, or without {n}, is used as it is.
+    CHECK_EQ(burndot::tr_count("en", "inactiveCount", 1), std::string("Inactive (1)"));
+    CHECK_EQ(burndot::tr_count("en", "scanFailedKeep", 1), std::string("Scan failed. Showing earlier numbers."));
+    // Every singular entry sits in the same list as its plural, so the localization checks cover both.
+    const auto listed = [](std::span<const char* const> ids, std::string_view id) {
+        for (const char* listed_id : ids)
+            if (id == listed_id) return true;
+        return false;
+    };
+    for (const char* plural : {"partialLogs", "skippedCount", "unpricedCount", "attnUnpriced"}) {
+        CHECK(listed(burndot::panel_string_ids(), plural));
+        CHECK(listed(burndot::panel_string_ids(), std::string(plural) + "One"));
+    }
+    CHECK(listed(burndot::settings_string_ids(), "filesCount"));
+    CHECK(listed(burndot::settings_string_ids(), "filesCountOne"));
 }
 
 TEST(panel_strings_exist_in_english_and_chinese) {
@@ -480,7 +567,7 @@ TEST(panel_strings_exist_in_english_and_chinese) {
         CHECK(en != id);
         CHECK(zh != id);
     }
-    CHECK_EQ(std::string(burndot::tr("zh", "segAuto")), "自动");
+    CHECK_EQ(std::string(burndot::tr("zh", "pageSources")), "来源");
     CHECK_EQ(std::string(burndot::tr("en", "noPrice")), "no price");
     CHECK_EQ(std::string(burndot::tr("zh", "scanFailedKeep")), "扫描失败，显示的是之前的数据。");
 }
@@ -490,4 +577,203 @@ TEST(text_summary_can_be_chinese) {
     CHECK_EQ(std::string(burndot::tr("zh", "today")), "今天");
     CHECK_EQ(std::string(burndot::tr("zh", "estimateTitle")), "估计");
     CHECK_EQ(std::string(burndot::tr("fr", "today")), "Today");
+}
+
+TEST(problem_report_scrubs_a_non_ascii_user_name_on_its_own) {
+    // Placeholder name ("test user" in Chinese), not a real one.
+    const std::string home = "C:\\Users\\\u6d4b\u8bd5\u7528\u6237";
+    const std::string name = "\u6d4b\u8bd5\u7528\u6237";
+    std::string text = "a signed in as " + name + "\n";
+    text += "b (" + name + ")\n";
+    text += "c \u7528\u6237" + name + "\u7684\u7b14\u8bb0\n";
+    text += "d x" + name + " and " + name + "_2 stay\n";
+    const std::string report = burndot::scrub_problem_report(text, home);
+    CHECK(report.find("a signed in as <user>\n") != std::string::npos);
+    CHECK(report.find("b (<user>)") != std::string::npos);
+    // Chinese text has no spaces between words, so the name is replaced inside it.
+    CHECK(report.find("c \u7528\u6237<user>\u7684\u7b14\u8bb0") != std::string::npos);
+    // Joined to ASCII letters, digits or '_', it is part of a longer name and kept, as for ASCII names.
+    CHECK(report.find("d x" + name + " and " + name + "_2 stay") != std::string::npos);
+}
+
+TEST(problem_report_scrubs_the_home_in_any_case_and_slash_direction) {
+    const std::string home = "C:\\Users\\alice";
+    const std::string text =
+        "a C:\\Users\\alice\\.codex\r\n"
+        "b c:\\users\\ALICE\\.claude\r\n"
+        "c C:/Users/Alice/.pi\r\n"
+        "d quoted \"c:/USERS/alice\" end\n"
+        "e Logged in as Alice; alice's notes; malice and alicea stay\n";
+    const std::string report = burndot::scrub_problem_report(text, home);
+    std::string lower = report;
+    for (char& c : lower) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    CHECK(lower.find("users") == std::string::npos);
+    CHECK(report.find("c:") == std::string::npos);
+    CHECK(report.find("C:") == std::string::npos);
+    // Every line that held the home starts its scrubbed path at <home>, not only at the generic <path>.
+    CHECK(report.find("a <home>") != std::string::npos);
+    CHECK(report.find("b <home>") != std::string::npos);
+    CHECK(report.find("c <home>") != std::string::npos);
+    CHECK(report.find("d quoted \"<home>\" end") != std::string::npos);
+    // The user name is replaced as a word in any case; longer words that contain it are kept.
+    CHECK(report.find("as <user>;") != std::string::npos);
+    CHECK(report.find("<user>'s notes") != std::string::npos);
+    CHECK(report.find("malice") != std::string::npos);
+    CHECK(report.find("alicea") != std::string::npos);
+    // Line endings are kept as they were.
+    CHECK(report.find("\r\nb ") != std::string::npos);
+    CHECK(report.find("\nd ") != std::string::npos);
+    CHECK(report.find("end\ne ") != std::string::npos);
+    CHECK(report.find("\r\r") == std::string::npos);
+}
+
+TEST(details_diagnose_text_is_scrubbed_like_the_problem_report) {
+    // The Details window shows and copies this text; it must not carry the home folder or the user name.
+    for (const std::string& home : {std::string("C:\\Users\\alice"), std::string("/home/alice")}) {
+        const char sep = home[0] == '/' ? '/' : '\\';
+        burndot::ScanStats scan;
+        scan.home = home;
+        scan.sources[0].source = burndot::Source::Claude;
+        scan.sources[0].files = 2;
+        scan.searched.push_back({burndot::Source::Claude, home + sep + ".claude" + sep + "projects", true, 2});
+        scan.searched.push_back({burndot::Source::Codex, std::string(sep == '/' ? "/srv/logs/alice" : "D:\\logs\\alice"), false, 0});
+        burndot::Warning warning{home + sep + ".claude" + sep + "projects" + sep + "a.jsonl", "cannot read",
+                                 burndot::WarningKind::Partial};
+        const std::string raw = burndot::format_diagnose(scan, {warning}, "en");
+        CHECK(raw.find("alice") != std::string::npos);  // the unscrubbed text does hold it
+        for (const char* language : {"en", "zh"}) {
+            const std::string text = burndot::format_diagnose_scrubbed(scan, {warning}, language);
+            std::string lower = text;
+            for (char& c : lower) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+            CHECK(lower.find("alice") == std::string::npos);
+            CHECK(lower.find("users") == std::string::npos);
+            CHECK(text.find("/home") == std::string::npos);
+            CHECK(text.find("<home>") != std::string::npos);
+            CHECK(text.find("cannot read") != std::string::npos);
+        }
+    }
+}
+
+TEST(problem_report_scrubs_a_posix_home_in_other_case) {
+    const std::string report = burndot::scrub_problem_report("cache /HOME/Alice/data and /home/alice\n", "/home/alice");
+    CHECK(report.find("lice") == std::string::npos);
+    CHECK_EQ(report, "cache <home><path> and <home>\n");
+}
+
+TEST(problem_report_never_holds_the_home_user_or_project_names_in_any_language) {
+    // What Report a problem shows, copies and saves: no home folder, user name or project folder name.
+    for (const std::string& home : {std::string("C:\\Users\\alice"), std::string("/home/alice")}) {
+        const char sep = home[0] == '/' ? '/' : '\\';
+        const std::string projects = home + sep + ".claude" + sep + "projects";
+        burndot::ScanStats scan;
+        scan.home = home;
+        scan.sources[0].source = burndot::Source::Claude;
+        scan.sources[0].files = 2;
+        scan.sources[0].status = burndot::SourceStatus::Ok;
+        scan.searched.push_back({burndot::Source::Claude, projects, true, 2});
+        scan.searched.push_back({burndot::Source::Codex, home + sep + "acme-launch" + sep + "sessions", false, 0});
+        burndot::Warning partial{projects + sep + "acme-launch" + sep + "chat.jsonl", "line 3 is cut short",
+                                 burndot::WarningKind::Partial};
+        partial.source_set = true;
+        burndot::Warning failed{home + sep + "acme-launch" + sep + "notes.txt",
+                                "cannot open " + home + sep + "acme-launch", burndot::WarningKind::Failed};
+        for (const char* language : {"en", "zh"}) {
+            const std::string report = burndot::build_problem_report(scan, {partial, failed}, language, "Windows");
+            std::string lower = report;
+            for (char& c : lower) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+            CHECK(!report.empty());
+            CHECK(lower.find("alice") == std::string::npos);
+            CHECK(lower.find("users") == std::string::npos);
+            CHECK(lower.find("/home") == std::string::npos);
+            CHECK(lower.find("acme") == std::string::npos);
+            CHECK(lower.find("launch") == std::string::npos);
+        }
+    }
+}
+
+TEST(the_builtin_price_date_and_model_vendors) {
+    const std::string date = burndot::builtin_price_date();
+    CHECK_EQ(date.size(), 10u);
+    CHECK(date.rfind("20", 0) == 0);
+    CHECK_EQ(burndot::model_vendor("deepseek-v4-flash"), std::string_view("DeepSeek"));
+    CHECK_EQ(burndot::model_vendor("claude-sonnet-4-5"), std::string_view("Anthropic"));
+    CHECK_EQ(burndot::model_vendor("anthropic.claude-3-5-haiku-20241022-v1:0"), std::string_view("Anthropic"));
+    CHECK_EQ(burndot::model_vendor("gpt-5-codex"), std::string_view("OpenAI"));
+    CHECK_EQ(burndot::model_vendor("o3-mini"), std::string_view("OpenAI"));
+    CHECK_EQ(burndot::model_vendor("gemini-3-pro"), std::string_view("Google"));
+    CHECK_EQ(burndot::model_vendor("grok-code-fast-1"), std::string_view("xAI"));
+    CHECK_EQ(burndot::model_vendor("example-model"), std::string_view());
+    CHECK_EQ(burndot::model_vendor("llama-4"), std::string_view());
+    CHECK(burndot::cn_holiday_first_year() <= burndot::cn_holiday_last_year());
+}
+
+TEST(problem_report_drops_folder_names_that_are_not_plain_ascii_words) {
+    // Paths whose folder names start with a non-ASCII letter or punctuation, or hold spaces (#201).
+    struct Case {
+        std::string home, path;
+        std::vector<std::string> secrets;
+    };
+    const std::vector<Case> cases = {
+        {"C:\\Users\\alice", "C:\\Users\\alice\\\xE9\xA1\xB9\xE7\x9B\xAE\\\xE5\xAE\xA2\xE6\x88\xB7\\a.jsonl",
+         {"\xE9\xA1\xB9\xE7\x9B\xAE", "\xE5\xAE\xA2\xE6\x88\xB7"}},
+        {"C:\\Users\\alice", "C:\\Users\\alice\\-draft\\a.jsonl", {"draft"}},
+        {"C:\\Users\\alice", "C:\\Users\\alice\\(client)\\a.jsonl", {"client"}},
+        {"C:\\Users\\alice", "C:\\Users\\alice\\My Projects\\secret app\\a.jsonl", {"Projects", "secret", "app"}},
+        {"C:\\Users\\alice", "D:\\Client Work\\acme\\a.jsonl", {"Client", "Work", "acme"}},
+        {"/home/alice", "/home/alice/My Projects/secret/a.jsonl", {"Projects", "secret"}},
+    };
+    for (const auto& c : cases) {
+        burndot::ScanStats scan;
+        scan.home = c.home;
+        for (int i = 0; i < burndot::kSourceCount; ++i) scan.sources[i].source = static_cast<burndot::Source>(i);
+        const std::string folder = c.path.substr(0, c.path.find_last_of("/\\"));
+        scan.searched.push_back({burndot::Source::Claude, folder, true, 1});
+        burndot::Warning in_path{c.path, "line 2 is cut short", burndot::WarningKind::Partial};
+        burndot::Warning in_message{"", "cannot open " + c.path + " (access denied)", burndot::WarningKind::Failed};
+        for (const char* language : {"en", "zh"}) {
+            const std::string report =
+                burndot::build_problem_report(scan, {in_path, in_message}, language, "Windows");
+            const std::string details = burndot::format_diagnose_scrubbed(scan, {in_path, in_message}, language);
+            for (const std::string* text : {&report, &details}) {
+                for (const auto& secret : c.secrets) CHECK(text->find(secret) == std::string::npos);
+                CHECK(text->find("alice") == std::string::npos);
+                CHECK(text->find(".jsonl") != std::string::npos);  // the kind of file stays
+                CHECK(text->find("access denied") != std::string::npos);
+            }
+        }
+    }
+}
+
+TEST(scrub_known_path_keeps_only_the_home_marker_and_the_extension) {
+    CHECK_EQ(burndot::scrub_known_path("C:\\Users\\alice\\.claude\\projects", "C:\\Users\\alice"),
+             std::string("<home>\\<path>"));
+    CHECK_EQ(burndot::scrub_known_path("c:/users/ALICE/x/chat.jsonl", "C:\\Users\\alice"),
+             std::string("<home>/<path>.jsonl"));
+    CHECK_EQ(burndot::scrub_known_path("/home/alice/a.zst", "/home/bob"), std::string("<path>.zst"));
+    CHECK_EQ(burndot::scrub_known_path("D:\\logs\\run.my_odd_ext", "C:\\Users\\alice"), std::string("<path>"));
+    CHECK_EQ(burndot::scrub_known_path("", "/home/alice"), std::string());
+    // Only the kinds of file BurnDot reads keep their extension; a dot in a folder name is not one.
+    CHECK_EQ(burndot::scrub_known_path("D:\\Work\\acme.client", "C:\\Users\\alice"), std::string("<path>"));
+    CHECK_EQ(burndot::scrub_known_path("C:\\Users\\alice\\proj.secret", "C:\\Users\\alice"),
+             std::string("<home>\\<path>"));
+    CHECK_EQ(burndot::scrub_known_path("C:\\Users\\alice\\x\\s.JSONL", "C:\\Users\\alice"),
+             std::string("<home>\\<path>.jsonl"));
+}
+
+TEST(problem_report_scrubs_dotted_folders_and_a_known_path_inside_a_longer_one) {
+    burndot::ScanStats scan;
+    scan.home = "C:\\Users\\alice";
+    for (int i = 0; i < burndot::kSourceCount; ++i) scan.sources[i].source = static_cast<burndot::Source>(i);
+    scan.searched.push_back({burndot::Source::Claude, "C:\\Users\\alice\\proj.secret", false, 0});
+    scan.searched.push_back({burndot::Source::Codex, "C:\\Users\\alice\\proj", true, 1});
+    burndot::Warning folder{"D:\\Work\\acme.client", "Could not read directory", burndot::WarningKind::Skipped};
+    // A known folder that is the front of a longer path must not be replaced inside it.
+    burndot::Warning longer{"C:/Users/alice/project secret/b c.jsonl", "cut short", burndot::WarningKind::Partial};
+    for (const char* language : {"en", "zh"}) {
+        const std::string report = burndot::build_problem_report(scan, {folder, longer}, language, "Windows");
+        for (const char* secret : {"secret", "client", "acme", "ect ", "b c", "alice"})
+            CHECK(report.find(secret) == std::string::npos);
+        CHECK(report.find("<home>/<path>.jsonl") != std::string::npos);
+        CHECK(report.find("Could not read directory") != std::string::npos);
+    }
 }

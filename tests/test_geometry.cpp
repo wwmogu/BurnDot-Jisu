@@ -3,10 +3,17 @@
 #include "burndot/geometry.hpp"
 #include "burndot/panel_layout.hpp"
 #include "burndot/zones.hpp"
-#include "burndot/burndot.hpp"
+#include "burndot/diagnose.hpp"
+#include "burndot/discover.hpp"
+#include "burndot/i18n.hpp"
+#include "burndot/record.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/source.hpp"
 
-#include <algorithm>
+#include <cstdint>
+#include <initializer_list>
 #include <string>
+#include <vector>
 
 TEST(clamp_keeps_a_dialog_inside_the_work_area) {
     const burndot::WorkArea work{0, 40, 1280, 800};
@@ -78,6 +85,24 @@ TEST(panel_opens_on_the_side_with_room_and_stays_inside) {
     CHECK(tight.outer.y + tight.outer.h <= work.bottom);
 }
 
+TEST(panel_hangs_from_the_ball_so_a_height_change_moves_one_edge) {
+    const burndot::WorkArea work{0, 0, 1000, 800};
+    // Upper half: the top edge stays at the ball's top whatever the height.
+    const auto short_top = burndot::place_panel(work, 900, 100, 64, 420, 300, 12);
+    const auto tall_top = burndot::place_panel(work, 900, 100, 64, 420, 500, 12);
+    CHECK_EQ(short_top.outer.y, 100);
+    CHECK_EQ(tall_top.outer.y, 100);
+    // Lower half: the bottom edge stays at the ball's bottom.
+    const auto short_low = burndot::place_panel(work, 900, 600, 64, 420, 300, 12);
+    const auto tall_low = burndot::place_panel(work, 900, 600, 64, 420, 500, 12);
+    CHECK_EQ(short_low.outer.y + short_low.outer.h, 664);
+    CHECK_EQ(tall_low.outer.y + tall_low.outer.h, 664);
+    // Near an edge it is still clamped into the work area.
+    const auto clamped = burndot::place_panel(work, 900, 380, 64, 420, 700, 12);
+    CHECK(clamped.outer.y >= work.top);
+    CHECK(clamped.outer.y + clamped.outer.h <= work.bottom);
+}
+
 TEST(drag_threshold_and_ease_and_compact_counts) {
     CHECK(!burndot::pointer_is_drag(4, 0, 4));
     CHECK(!burndot::pointer_is_drag(0, -4, 4));
@@ -140,15 +165,17 @@ TEST(launch_restores_a_free_position_and_docks_only_near_an_edge) {
     CHECK(!burndot::auto_hide_allowed(true, true, false, false));
     CHECK(!burndot::auto_hide_allowed(true, false, true, false));
     CHECK(!burndot::auto_hide_allowed(true, false, false, true));
-    CHECK_EQ(burndot::opacity_for_state(60, true), 100);
-    CHECK_EQ(burndot::opacity_for_state(60, false), 60);
-    CHECK_EQ(burndot::opacity_for_state(10, false), 40);
+    CHECK_EQ(burndot::ball_opacity(60, true, true), 100);
+    CHECK_EQ(burndot::ball_opacity(60, false, true), 60);
+    CHECK_EQ(burndot::ball_opacity(60, false, false), 100);
+    CHECK_EQ(burndot::ball_opacity(10, false, true), 40);
+    CHECK_EQ(burndot::ball_opacity(130, false, true), 100);
 }
 
 TEST(missing_home_does_not_search_and_missing_folders_are_listed) {
     burndot::DiscoverOptions empty;
-    empty.load_codex = true;
-    empty.load_grok = true;
+    empty.set_loaded(burndot::Source::Codex, true);
+    empty.set_loaded(burndot::Source::Grok, true);
     auto none = burndot::discover_logs(empty);
     CHECK(none.files.empty());
     CHECK(none.home_missing);
@@ -176,7 +203,12 @@ TEST(missing_home_does_not_search_and_missing_folders_are_listed) {
     auto loaded = burndot::load_usage(load);
     CHECK(loaded.records.empty());
     CHECK(loaded.scan.sources[0].files == 0);
-    CHECK(loaded.scan.sources[0].note.find(".claude") != std::string::npos);
+    CHECK(loaded.scan.sources[0].note == burndot::SourceNote::NoLogsFound);
+    const std::string diagnose = burndot::format_diagnose(loaded.scan, loaded.warnings, "en");
+    CHECK(diagnose.find("No Claude logs found at ") != std::string::npos);
+    // The note is made in the language the text is shown in, not the one the scan ran with.
+    const std::string zh = burndot::format_diagnose(loaded.scan, loaded.warnings, "zh");
+    CHECK(zh.find(std::string(burndot::tr("zh", "noWord")) + " " + burndot::tr("zh", "claude")) != std::string::npos);
     CHECK(!loaded.scan.wrote_cache);
 }
 
@@ -221,15 +253,16 @@ TEST(the_panel_layout_fits_and_does_not_overlap) {
         row.source = static_cast<burndot::Source>(i);
         row.status = burndot::SourceStatus::Ok;
         row.show_numbers = true;
+        row.tokens = 1000 * (i + 1);
         model.rows.push_back(row);
     }
-    const int expected[] = {2, 3, 4, 10, 11, 12, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30};
+    const int expected[] = {2, 3, 4, 10, 11, 12, 16, 20, 21, 22, 23, 24, 25, 30};
     for (int avail = 420; avail <= 700; avail += 20) {
         for (int expanded : {-1, 0, 4}) {
             const auto layout = burndot::layout_panel(model, expanded, avail);
             CHECK(layout.height <= avail);
             CHECK(layout.width == 400);
-            CHECK(layout.rows.size() == 5u);
+            CHECK(layout.rows.size() == static_cast<std::size_t>(burndot::kSourceCount));
             if (expanded >= 0) {
                 CHECK(layout.rows[static_cast<std::size_t>(expanded)].h > layout.row_height);
                 const int other = expanded == 0 ? 1 : 0;
@@ -261,74 +294,274 @@ TEST(the_panel_layout_fits_and_does_not_overlap) {
     }
 }
 
-TEST(panel_banner_reserves_the_requested_height_above_the_range_controls) {
-    using burndot::CompactLevel;
-    using burndot::PanelHit;
-    struct Case {
-        int available, requested, visible;
-        CompactLevel level;
-    };
-    const Case cases[] = {
-        {800, 0, 0, CompactLevel::Full},
-        {800, 56, 56, CompactLevel::Full},
-        {800, 92, 92, CompactLevel::Full},
-        {620, 92, 92, CompactLevel::NoChart},
-        {560, 92, 52, CompactLevel::ShortRows},
-    };
+TEST(the_no_usage_line_has_its_own_space_above_the_rows) {
     burndot::PanelModel model;
-    model.rows.resize(burndot::kSourceCount);
-    for (const auto& c : cases) {
-        const auto layout = burndot::layout_panel(model, -1, c.available, c.requested);
-        CHECK(layout.compact == c.level);
-        const auto& banner = layout.header_banner;
-        CHECK_EQ(banner.h, c.visible);
-        if (c.visible > 0) {
-            CHECK_EQ(banner.x, 16);
-            CHECK_EQ(banner.y, 64);
-            CHECK_EQ(banner.w, 368);
-            for (const auto& box : layout.focus) CHECK(!banner.overlaps(box.rect));
+    for (int i = 0; i < burndot::kSourceCount; ++i) {
+        burndot::PanelModelRow row;
+        row.source = static_cast<burndot::Source>(i);
+        row.status = burndot::SourceStatus::Ok;
+        model.rows.push_back(row);
+    }
+    const auto plain = burndot::layout_panel(model, -1, 900);
+    CHECK_EQ(plain.no_usage.h, 0);
+    model.show_no_usage = true;
+    const auto quiet = burndot::layout_panel(model, -1, 900);
+    CHECK(quiet.no_usage.h > 0);
+    CHECK(quiet.no_usage.inside(quiet.width, quiet.height));
+    CHECK(quiet.no_usage.bottom() + 8 <= quiet.rows[0].y);
+    CHECK_EQ(quiet.rows[0].y - plain.rows[0].y, quiet.height - plain.height);
+}
+
+namespace {
+burndot::PanelModel five_rows(std::initializer_list<std::int64_t> tokens) {
+    burndot::PanelModel model;
+    int i = 0;
+    for (const auto t : tokens) {
+        burndot::PanelModelRow row;
+        row.source = static_cast<burndot::Source>(i++);
+        row.status = burndot::SourceStatus::Ok;
+        row.show_numbers = true;
+        row.tokens = t;
+        model.rows.push_back(row);
+    }
+    return model;
+}
+
+int focus_index(const burndot::PanelLayout& layout, int id) {
+    for (std::size_t i = 0; i < layout.focus.size(); ++i)
+        if (layout.focus[i].id == id) return static_cast<int>(i);
+    return -1;
+}
+}  // namespace
+
+TEST(inactive_sources_fold_into_one_row_that_opens) {
+    const int inactive = static_cast<int>(burndot::PanelHit::Inactive);
+    auto model = five_rows({500, 0, 0, 20, 0});
+    const auto closed = burndot::layout_panel(model, -1, 900);
+    CHECK_EQ(closed.inactive_count, 3);
+    CHECK(!closed.inactive_open);
+    CHECK_EQ(closed.row_order.size(), 3u);
+    CHECK_EQ(closed.row_order[0], 20);
+    CHECK_EQ(closed.row_order[1], 23);
+    CHECK_EQ(closed.row_order[2], inactive);
+    CHECK_EQ(closed.rows[1].h, 0);
+    CHECK_EQ(closed.rows[2].h, 0);
+    CHECK_EQ(closed.rows[4].h, 0);
+    CHECK_EQ(closed.inactive.h, closed.row_height);
+    CHECK_EQ(closed.inactive.y, closed.rows[3].bottom());
+    CHECK(focus_index(closed, 22) < 0);
+    CHECK(focus_index(closed, 23) < focus_index(closed, inactive));
+    CHECK(focus_index(closed, inactive) < focus_index(closed, static_cast<int>(burndot::PanelHit::Details)));
+
+    const auto open = burndot::layout_panel(model, -1, 900, true);
+    CHECK(open.inactive_open);
+    const std::vector<int> order{20, 23, inactive, 21, 22, 24};
+    CHECK(open.row_order == order);
+    CHECK_EQ(open.rows[1].y, open.inactive.bottom());
+    CHECK_EQ(open.rows[4].y, open.rows[2].bottom());
+    CHECK_EQ(open.height - closed.height, 3 * open.row_height);
+    for (std::size_t i = 0; i + 1 < order.size(); ++i)
+        CHECK(focus_index(open, order[i]) + 1 == focus_index(open, order[i + 1]));
+
+    // An inactive row can still be expanded once it is listed.
+    const auto expanded = burndot::layout_panel(model, 2, 900, true);
+    CHECK_EQ(expanded.rows[2].h, expanded.row_height + expanded.row_extra);
+    // A folded row stays hidden even if it was the expanded one.
+    CHECK_EQ(burndot::layout_panel(model, 2, 900).rows[2].h, 0);
+}
+
+TEST(with_no_usage_every_source_is_listed_and_there_is_no_inactive_row) {
+    auto model = five_rows({0, 0, 0, 0, 0});
+    model.show_no_usage = true;
+    const auto layout = burndot::layout_panel(model, -1, 900, true);
+    CHECK_EQ(layout.inactive_count, 0);
+    CHECK_EQ(layout.inactive.h, 0);
+    CHECK_EQ(layout.row_order.size(), 5u);
+    CHECK_EQ(layout.share.h, 0);
+    CHECK_EQ(layout.share_label.h, 0);
+    CHECK(focus_index(layout, static_cast<int>(burndot::PanelHit::Inactive)) < 0);
+
+    auto all = five_rows({1, 2, 3, 4, 5});
+    const auto busy = burndot::layout_panel(all, -1, 900);
+    CHECK_EQ(busy.inactive_count, 0);
+    CHECK_EQ(busy.share.h, 8);
+    CHECK(busy.share_label.bottom() <= busy.share.y);
+    CHECK(busy.subtotal.bottom() <= busy.share_label.y);
+    CHECK(busy.share.bottom() < busy.rows[0].y);
+}
+
+TEST(panel_banner_reserves_the_requested_height_above_the_range_controls) {
+    const auto model = five_rows({5, 4, 3, 2, 1});
+    for (int requested : {0, 56, 92}) {
+        const auto layout = burndot::layout_panel(model, -1, 900, false, 0, requested);
+        CHECK_EQ(layout.header_banner.h, requested);
+        const int after_header = layout.header.bottom() + 8;
+        CHECK_EQ(layout.periods.y, requested ? after_header + requested + 8 : after_header);
+        if (requested) {
+            CHECK_EQ(layout.header_banner.x, layout.periods.x);
+            CHECK_EQ(layout.header_banner.w, layout.periods.w);
+            CHECK_EQ(layout.header_banner.y, after_header);
+            for (const auto& box : layout.focus) CHECK(!layout.header_banner.overlaps(box.rect));
         }
-        const auto today = std::find_if(layout.focus.begin(), layout.focus.end(), [](const auto& box) {
-            return box.id == static_cast<int>(PanelHit::RangeToday);
-        });
-        CHECK(today != layout.focus.end());
-        CHECK_EQ(today->rect.y, c.visible > 0 ? banner.bottom() + 8 : 64);
     }
 }
 
 TEST(scrollable_source_rows_leave_the_banner_notices_and_footer_in_fixed_positions) {
-    using burndot::PanelHit;
-    burndot::PanelModel model;
-    model.rows.resize(burndot::kSourceCount);
+    auto model = five_rows({5, 4, 3, 2, 1});
     model.notices.resize(2);
-    const auto layout = burndot::layout_panel(model, 0, 420, 92);
-    const auto& viewport = layout.row_viewport;
+    const auto layout = burndot::layout_panel(model, 0, 460, false, 460, 92);
     CHECK(layout.scroll_rows);
     CHECK_EQ(layout.header_banner.h, 52);
-    CHECK_EQ(viewport.x, 16);
-    CHECK_EQ(viewport.y, 260);
-    CHECK_EQ(viewport.w, 368);
-    CHECK_EQ(viewport.h, 48);
-    CHECK(!viewport.overlaps(layout.header_banner));
+    CHECK(layout.row_content_height > layout.row_viewport.h);
     CHECK_EQ(layout.rows.front().y, 0);
-    CHECK_EQ(layout.rows.front().h, 100);
-    CHECK_EQ(layout.row_content_height, 244);
-    const auto& last = layout.rows.back();
-    const int max_scroll = layout.row_content_height - viewport.h;
-    CHECK_EQ(viewport.y + last.bottom() - max_scroll, viewport.bottom());
-
-    const int notice = static_cast<int>(PanelHit::NoticeBase);
-    const int details = static_cast<int>(PanelHit::Details);
-    int footer_controls = 0;
+    CHECK(!layout.row_viewport.overlaps(layout.header_banner));
+    CHECK(!layout.row_viewport.overlaps(layout.footer));
+    CHECK(layout.footer.inside(layout.width, layout.height));
     for (const auto& box : layout.focus) {
         CHECK(box.rect.inside(layout.width, layout.height));
-        CHECK(!viewport.overlaps(box.rect));
-        if (box.id == notice || box.id == notice + 1 || box.id == details) {
-            ++footer_controls;
-            CHECK(box.rect.y >= viewport.bottom() + 8);
+        CHECK(!layout.row_viewport.overlaps(box.rect));
+        CHECK(!layout.header_banner.overlaps(box.rect));
+    }
+}
+
+TEST(scrolling_rows_include_the_inactive_row_in_order) {
+    auto model = five_rows({500, 0, 0, 20, 0});
+    const auto layout = burndot::layout_panel(model, 0, 300, true);
+    CHECK(layout.scroll_rows);
+    CHECK(layout.height <= 300);
+    CHECK(layout.row_viewport.inside(layout.width, layout.height));
+    CHECK(layout.row_content_height > layout.row_viewport.h);
+    CHECK_EQ(layout.row_order.size(), 6u);
+    int y = 0;
+    for (const int id : layout.row_order) {
+        const auto& rect = id == static_cast<int>(burndot::PanelHit::Inactive)
+                               ? layout.inactive
+                               : layout.rows[static_cast<std::size_t>(id - 20)];
+        CHECK_EQ(rect.y, y);
+        y = rect.bottom();
+    }
+    CHECK_EQ(y, layout.row_content_height);
+    for (const auto& box : layout.focus) {
+        CHECK(box.id < 20 || box.id >= 30);
+        CHECK(box.id != static_cast<int>(burndot::PanelHit::Inactive));
+    }
+}
+
+TEST(the_card_header_controls_and_columns_do_not_overlap) {
+    const auto layout = burndot::layout_panel(five_rows({5, 4, 3, 2, 1}), -1, 900);
+    const auto at = [&](burndot::PanelHit id) {
+        return layout.focus[static_cast<std::size_t>(focus_index(layout, static_cast<int>(id)))].rect;
+    };
+    const auto more = at(burndot::PanelHit::RangeMore);
+    CHECK_EQ(at(burndot::PanelHit::RangeToday).x, layout.periods.x);
+    CHECK_EQ(more.right(), layout.periods.right());
+    CHECK_EQ(at(burndot::PanelHit::RangeWeek).x, at(burndot::PanelHit::RangeToday).right());
+    CHECK_EQ(more.x, at(burndot::PanelHit::RangeMonth).right());
+    // The total's line has no control: the cost mode moved to Settings.
+    for (const auto& box : layout.focus) CHECK(!box.rect.overlaps(layout.total));
+    CHECK(layout.periods.bottom() <= layout.total.y);
+    CHECK(layout.header.bottom() <= layout.periods.y);
+    const auto details = at(burndot::PanelHit::Details);
+    CHECK_EQ(details.y, layout.footer.y);
+    CHECK_EQ(details.right(), layout.footer.right());
+    CHECK(layout.chart.bottom() <= layout.footer.y);
+    CHECK_EQ(layout.bars.size(), 14u);
+    CHECK_EQ(layout.bars.front().rect.x, layout.chart.x);
+    CHECK_EQ(layout.bars.back().rect.right(), layout.chart.right());
+
+    const auto c = burndot::row_columns(368);
+    CHECK(c.dot + 8 <= c.name);
+    CHECK(c.name < c.name_end);
+    // Room between columns for "100%", "999.9M" and "$9999.99".
+    CHECK(c.share_right - c.name_end >= 34);
+    CHECK(c.tokens_right - c.share_right >= 48);
+    CHECK(c.cost_right - c.tokens_right >= 64);
+    CHECK(c.cost_right <= c.chevron);
+    CHECK_EQ(c.chevron + 10, 368);
+}
+
+namespace {
+// Two rings whose rectangles are 2 DIPs apart touch at most, even with the 2 DIP high-contrast stroke.
+bool rings_apart(const burndot::DipRect& a, const burndot::DipRect& b) {
+    return a.right() + 2 <= b.x || b.right() + 2 <= a.x || a.bottom() + 2 <= b.y || b.bottom() + 2 <= a.y;
+}
+}  // namespace
+
+TEST(hover_and_focus_rings_of_neighbours_never_overlap) {
+    using burndot::PanelHit;
+    const int segments[] = {static_cast<int>(PanelHit::RangeToday), static_cast<int>(PanelHit::RangeWeek),
+                            static_cast<int>(PanelHit::RangeMonth), static_cast<int>(PanelHit::RangeMore)};
+    struct Variant {
+        bool some_inactive;  // Two sources without usage fold into "Inactive (2)".
+        int expanded;
+        int avail;
+        bool inactive_open;
+    };
+    // Full, expanded, the Inactive row closed and open, no chart, short rows and scrolling rows.
+    const Variant variants[] = {{false, -1, 900, false}, {false, 0, 900, false}, {true, -1, 900, false},
+                                {true, 0, 900, true},    {false, 4, 640, false}, {false, 0, 560, false},
+                                {true, 0, 300, true},    {false, 4, 420, false}};
+    int scrolling = 0;
+    for (const auto& v : variants) {
+        const auto model = v.some_inactive ? five_rows({500, 0, 0, 20, 0}) : five_rows({5, 4, 3, 2, 1});
+        const auto layout = burndot::layout_panel(model, v.expanded, v.avail, v.inactive_open);
+        // Every control's ring as it is drawn; scrolling rows shifted and clipped as the window does.
+        std::vector<burndot::PanelBox> rings;
+        for (const auto& box : layout.focus) rings.push_back({box.id, burndot::control_ring(layout, box.id, box.rect)});
+        for (const auto& bar : layout.bars) rings.push_back({bar.id, burndot::control_ring(layout, bar.id, bar.rect)});
+        if (layout.scroll_rows) {
+            ++scrolling;
+            const auto& view = layout.row_viewport;
+            for (const int offset : {0, 7, layout.row_content_height - view.h}) {
+                for (const int id : layout.row_order) {
+                    auto r = id == static_cast<int>(PanelHit::Inactive)
+                                 ? layout.inactive
+                                 : layout.rows[static_cast<std::size_t>(id - static_cast<int>(PanelHit::RowBase))];
+                    r.y += view.y - offset;
+                    const int bottom = std::min(r.bottom(), view.bottom());
+                    r.y = std::max(r.y, view.y);
+                    r.h = std::max(0, bottom - r.y);
+                    if (r.h == 0) continue;
+                    const auto ring = burndot::control_ring(layout, id, r);
+                    CHECK(ring.y >= view.y && ring.bottom() <= view.bottom());
+                    // The scroll bar's slot starts 2 DIPs right of the viewport; its ring 1 DIP inside it.
+                    CHECK(ring.right() + 2 <= view.right() + 2 + 1);
+                    if (offset == 0) rings.push_back({id, ring});
+                }
+            }
+        }
+        // Inside the card, with room for the stroke.
+        for (const auto& ring : rings) {
+            CHECK(ring.rect.w > 0 && ring.rect.h > 0);
+            CHECK(ring.rect.x >= 2 && ring.rect.y >= 2);
+            CHECK(ring.rect.right() + 2 <= layout.width && ring.rect.bottom() + 2 <= layout.height);
+        }
+        for (std::size_t i = 0; i < rings.size(); ++i)
+            for (std::size_t j = i + 1; j < rings.size(); ++j) CHECK(rings_apart(rings[i].rect, rings[j].rect));
+
+        // Each segment's ring stays in its own slot, except that the outer two reach into the padding;
+        // labels start kRingAir inside the ring.
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto slot = layout.focus[static_cast<std::size_t>(focus_index(layout, segments[i]))].rect;
+            const auto ring = burndot::control_ring(layout, segments[i], slot);
+            CHECK(ring.y > slot.y && ring.bottom() < slot.bottom());
+            CHECK(i == 0 ? ring.x == slot.x - burndot::kRingAir : ring.x > slot.x);
+            CHECK(i == 3 ? ring.right() == slot.right() + burndot::kRingAir : ring.right() < slot.right());
+            const int label = burndot::period_label_left(layout, segments[i], slot);
+            CHECK_EQ(label, ring.x + burndot::kRingAir);
+            CHECK(label >= slot.x);
+        }
+        CHECK_EQ(
+            burndot::period_label_left(layout, segments[0],
+                                       layout.focus[static_cast<std::size_t>(focus_index(layout, segments[0]))].rect),
+            layout.periods.x);
+        // Rows: the ring clears the colour dot at the row's left edge by kRingAir.
+        for (const auto& box : layout.focus) {
+            if (box.id < static_cast<int>(PanelHit::RowBase) || box.id >= static_cast<int>(PanelHit::Details)) continue;
+            CHECK_EQ(burndot::control_ring(layout, box.id, box.rect).x + burndot::kRingAir, box.rect.x);
         }
     }
-    CHECK_EQ(footer_controls, 3);
+    CHECK(scrolling >= 2);
 }
 
 TEST(pick_monitor_uses_the_saved_point_and_filter_zones_prefers_prefixes) {
@@ -352,4 +585,116 @@ TEST(pick_monitor_uses_the_saved_point_and_filter_zones_prefers_prefixes) {
     const auto all = burndot::filter_zones("", names);
     CHECK_EQ(all[0], "System (follows Windows)");
     CHECK_EQ(all.size(), names.size());
+}
+
+TEST(an_edge_shared_with_another_monitor_is_not_a_dock) {
+    const burndot::WorkArea main{0, 0, 1920, 1040};
+    const burndot::MonitorRects left_neighbor{{-1920, 0, 0, 1080}};
+    const int size = 64;
+    // Near the shared left edge: no snap, the ball stays where it was dropped.
+    const auto shared = burndot::plan_rest(main, left_neighbor, 10, 400, size, burndot::kSnapDwellMs);
+    CHECK(shared.action == burndot::RestAction::Stay);
+    CHECK(!shared.spot.docked);
+    CHECK_EQ(shared.spot.x, 10);
+    // The outer right edge still docks, and so does the top edge in the shared left corner.
+    const auto outer = burndot::plan_rest(main, left_neighbor, 1920 - size - 10, 400, size, burndot::kSnapDwellMs);
+    CHECK(outer.action == burndot::RestAction::Snap);
+    CHECK(outer.spot.edge == burndot::ScreenEdge::Right);
+    const auto corner = burndot::plan_rest(main, left_neighbor, 5, 20, size, burndot::kSnapDwellMs);
+    CHECK(corner.action == burndot::RestAction::Snap);
+    CHECK(corner.spot.edge == burndot::ScreenEdge::Top);
+    // Without other monitors nothing changes.
+    const auto alone = burndot::plan_rest(main, 10, 400, size, burndot::kSnapDwellMs);
+    CHECK(alone.action == burndot::RestAction::Snap);
+    CHECK(alone.spot.edge == burndot::ScreenEdge::Left);
+}
+
+TEST(a_shorter_neighbor_blocks_only_the_part_of_the_edge_it_touches) {
+    const burndot::WorkArea main{0, 0, 1920, 1040};
+    const burndot::MonitorRects upper_left{{-1280, 0, 0, 500}};
+    const int size = 64;
+    const auto blocked = burndot::plan_rest(main, upper_left, 10, 100, size, burndot::kSnapDwellMs);
+    CHECK(blocked.action == burndot::RestAction::Stay);
+    const auto free = burndot::plan_rest(main, upper_left, 10, 700, size, burndot::kSnapDwellMs);
+    CHECK(free.action == burndot::RestAction::Snap);
+    CHECK(free.spot.edge == burndot::ScreenEdge::Left);
+    CHECK(!burndot::hidden_half_reaches_other_monitor(main, free.spot, size, upper_left));
+}
+
+TEST(restore_and_default_avoid_a_shared_edge) {
+    const burndot::WorkArea main{0, 0, 1920, 1040};
+    const int size = 64;
+    const burndot::MonitorRects left_neighbor{{-1920, 0, 0, 1080}};
+    const auto restored = burndot::restore_ball(main, left_neighbor, 0, 400, size);
+    CHECK(!restored.docked);
+    CHECK(burndot::restore_ball(main, 0, 400, size).docked);
+
+    const burndot::MonitorRects right_neighbor{{1920, 0, 3840, 1080}};
+    const auto moved = burndot::default_ball(main, right_neighbor, size);
+    CHECK(moved.docked);
+    CHECK(moved.edge == burndot::ScreenEdge::Left);
+    CHECK_EQ(moved.x, 0);
+
+    const burndot::MonitorRects both{{-1920, 0, 0, 1080}, {1920, 0, 3840, 1080}};
+    const auto boxed = burndot::default_ball(main, both, size);
+    CHECK(!boxed.docked);
+    CHECK_EQ(boxed.x, burndot::default_ball(main, size).x);
+    CHECK_EQ(boxed.y, burndot::default_ball(main, size).y);
+}
+
+TEST(the_card_keeps_one_height_across_periods) {
+    // Today: one source and an inactive group. Month: every source, a notice.
+    auto today = five_rows({500, 0, 0, 0, 0});
+    auto month = five_rows({500, 400, 300, 200, 100});
+    month.notices.push_back({});
+    const int avail = 900;
+    const int stable = burndot::stable_card_height(
+        {burndot::layout_panel(today, -1, avail).height, burndot::layout_panel(month, -1, avail).height}, avail);
+    CHECK_EQ(stable, std::min(burndot::layout_panel(month, -1, avail).height, burndot::kCardMaxHeight));
+    CHECK(burndot::layout_panel(today, -1, avail).height < stable);
+
+    const auto a = burndot::layout_panel(today, -1, avail, false, stable);
+    const auto b = burndot::layout_panel(month, -1, avail, false, stable);
+    CHECK_EQ(a.height, stable);
+    CHECK_EQ(b.height, stable);
+    // The tabs, the totals and the top of the rows do not move; the footer stays at the bottom.
+    CHECK_EQ(a.periods.y, b.periods.y);
+    CHECK_EQ(a.total.y, b.total.y);
+    CHECK_EQ(a.footer.bottom(), b.footer.bottom());
+    CHECK(a.show_chart && b.show_chart);
+    for (const auto& layout : {a, b}) {
+        if (layout.scroll_rows) continue;
+        for (const auto& box : layout.focus) CHECK(box.rect.inside(layout.width, layout.height));
+        for (std::size_t i = 0; i < layout.focus.size(); ++i)
+            for (std::size_t j = i + 1; j < layout.focus.size(); ++j)
+                CHECK(!layout.focus[i].rect.overlaps(layout.focus[j].rect));
+    }
+
+    // Expanding a row grows the scrolling content, not the card, and the chart stays.
+    const auto open = burndot::layout_panel(month, 0, avail, false, stable);
+    CHECK_EQ(open.height, stable);
+    CHECK(open.scroll_rows);
+    CHECK(open.show_chart);
+    CHECK(open.row_content_height > open.row_viewport.h);
+    CHECK_EQ(open.periods.y, b.periods.y);
+    CHECK(open.row_viewport.inside(open.width, open.height));
+    // The viewport ends on a row edge or between the open row's lines, never through a line.
+    bool on_edge = false;
+    for (std::size_t i = 0; i < open.rows.size(); ++i) {
+        const auto& r = open.rows[i];
+        if (r.h == 0) continue;
+        if (r.bottom() == open.row_viewport.h) on_edge = true;
+        if (static_cast<int>(i) == 0)
+            for (int line = r.y + open.row_height + 2 + 14; line <= r.bottom(); line += 14)
+                if (line == open.row_viewport.h) on_edge = true;
+    }
+    CHECK(on_edge);
+
+    // The cap: never taller than 560 DIPs or the screen.
+    CHECK_EQ(burndot::stable_card_height({900, 300}, 2000), burndot::kCardMaxHeight);
+    CHECK_EQ(burndot::stable_card_height({900, 300}, 450), 450);
+    for (int short_screen : {300, 420, 480}) {
+        const auto fit = burndot::layout_panel(month, 0, short_screen, false, stable);
+        CHECK(fit.height <= std::max(short_screen, 200));
+    }
 }

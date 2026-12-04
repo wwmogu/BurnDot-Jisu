@@ -1,4 +1,9 @@
-#include "burndot/burndot.hpp"
+#include "burndot/discover.hpp"
+#include "burndot/parse.hpp"
+#include "burndot/paths.hpp"
+#include "burndot/record.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/source.hpp"
 
 #include "json_util.hpp"
 
@@ -15,8 +20,30 @@
 namespace burndot {
 namespace {
 
+// Thrown on the scan thread when LoadOptions::cancel is set; caught in load_usage.
+struct ScanCancelled {};
+
 constexpr int kCacheSchema = 1;
-constexpr int kParserVersion = 6;
+// 7: earlier caches could store a log whose read failed as a read file with no rows.
+// 8: cached warnings carry their kind ({"message", "kind"}) instead of a bare message.
+constexpr int kParserVersion = 8;
+
+constexpr std::pair<WarningKind, const char*> kWarningKindNames[] = {
+    {WarningKind::Skipped, "skipped"}, {WarningKind::Partial, "partial"}, {WarningKind::Failed, "failed"},
+    {WarningKind::Cache, "cache"},     {WarningKind::Info, "info"},
+};
+
+const char* warning_kind_name(WarningKind kind) {
+    for (const auto& [value, name] : kWarningKindNames)
+        if (value == kind) return name;
+    return "info";
+}
+
+WarningKind warning_kind_from_name(std::string_view name) {
+    for (const auto& [value, text] : kWarningKindNames)
+        if (name == text) return value;
+    return WarningKind::Info;
+}
 
 yyjson_mut_val* record_json(yyjson_mut_doc* doc, const UsageRecord& record) {
     yyjson_mut_val* object = yyjson_mut_obj(doc);
@@ -117,7 +144,9 @@ struct Cache {
                 yyjson_arr_iter_init(warnings, &warnings_iter);
                 yyjson_val* warning = nullptr;
                 while ((warning = yyjson_arr_iter_next(&warnings_iter))) {
-                    if (yyjson_is_str(warning)) cached.warnings.push_back({path, yyjson_get_str(warning)});
+                    const char* message = jstr(warning, "message");
+                    const char* kind = jstr(warning, "kind");
+                    if (message && kind) cached.warnings.push_back({path, message, warning_kind_from_name(kind)});
                 }
             }
             if (yyjson_val* records = jobj(item, "records"); records && yyjson_is_arr(records)) {
@@ -132,31 +161,6 @@ struct Cache {
             }
             files.emplace(path, std::move(cached));
         }
-    }
-
-    void take(const LogFile& log, std::vector<UsageRecord>& into, std::vector<Warning>& warnings) {
-        const std::string key = path_to_utf8(log.path);
-        if (enabled) {
-            if (auto it = files.find(key);
-                it != files.end() && it->second.size == log.size && it->second.mtime_ns == log.mtime_ns) {
-                for (const auto& warning : it->second.warnings) warnings.push_back(warning);
-                into.insert(into.end(), it->second.records.begin(), it->second.records.end());
-                return;
-            }
-        }
-        ParseResult parsed = parse_log_file(log);
-        warnings.insert(warnings.end(), parsed.warnings.begin(), parsed.warnings.end());
-        if (enabled) {
-            CachedFile cached;
-            cached.size = log.size;
-            cached.mtime_ns = log.mtime_ns;
-            cached.records = parsed.records;
-            cached.warnings = parsed.warnings;
-            files[key] = cached;
-            dirty = true;
-        }
-        into.insert(into.end(), std::make_move_iterator(parsed.records.begin()),
-                    std::make_move_iterator(parsed.records.end()));
     }
 
     void retain(const std::vector<LogFile>& logs) {
@@ -180,27 +184,15 @@ struct Cache {
     Prepared prepare(const LogFile& log) {
         Prepared prepared;
         if (!enabled) return prepared;
-        const std::string key = path_to_utf8(log.path);
-        auto it = files.find(key);
-        if (it == files.end()) return prepared;
-        if (it->second.size == log.size && it->second.mtime_ns == log.mtime_ns) {
-            prepared.kind = Prepared::Kind::Hit;
-            prepared.records = it->second.records;
-            prepared.warnings = it->second.warnings;
-            return prepared;
-        }
-        const std::string name = path_to_utf8(log.path.filename());
-        const bool compressed = name.size() >= 4 && (name.compare(name.size() - 4, 4, ".zst") == 0 ||
-                                                     name.compare(name.size() - 4, 4, ".ZST") == 0);
-        // Only Claude and Grok rows are self-contained. Pi and DeepSeek Harness carry session state on earlier lines.
-        const bool tail_source = log.source == Source::Claude || log.source == Source::Grok;
-        if (tail_source && !compressed && log.size > it->second.size && it->second.size > 0) {
-            prepared.kind = Prepared::Kind::Tail;
-            prepared.offset = it->second.size;
-            prepared.records = it->second.records;
-            prepared.warnings = it->second.warnings;
-            return prepared;
-        }
+        auto it = files.find(path_to_utf8(log.path));
+        const bool cached = it != files.end();
+        const CacheUse use =
+            plan_cache_use(log, cached, cached ? it->second.size : 0, cached ? it->second.mtime_ns : 0);
+        if (use == CacheUse::Parse) return prepared;
+        prepared.kind = use == CacheUse::Reuse ? Prepared::Kind::Hit : Prepared::Kind::Tail;
+        if (use == CacheUse::Tail) prepared.offset = it->second.size;
+        prepared.records = it->second.records;
+        prepared.warnings = it->second.warnings;
         return prepared;
     }
 
@@ -220,7 +212,7 @@ struct Cache {
         std::error_code error;
         std::filesystem::create_directories(file.parent_path(), error);
         if (error) {
-            warnings.push_back({path_to_utf8(file), "Could not create the cache folder"});
+            warnings.push_back({path_to_utf8(file), "Could not create the cache folder", WarningKind::Cache});
             return;
         }
         yyjson_mut_doc* doc = yyjson_mut_doc_new(nullptr);
@@ -237,7 +229,10 @@ struct Cache {
             yyjson_mut_obj_add_sint(doc, item, "mtimeNs", cached.mtime_ns);
             yyjson_mut_val* warning_list = yyjson_mut_arr(doc);
             for (const auto& warning : cached.warnings) {
-                yyjson_mut_arr_add_strcpy(doc, warning_list, warning.message.c_str());
+                yyjson_mut_val* entry = yyjson_mut_obj(doc);
+                yyjson_mut_obj_add_strcpy(doc, entry, "message", warning.message.c_str());
+                yyjson_mut_obj_add_str(doc, entry, "kind", warning_kind_name(warning.kind));
+                yyjson_mut_arr_add_val(warning_list, entry);
             }
             yyjson_mut_obj_add_val(doc, item, "warnings", warning_list);
             yyjson_mut_val* records = yyjson_mut_arr(doc);
@@ -249,17 +244,13 @@ struct Cache {
         char* written = yyjson_mut_write(doc, 0, &length);
         yyjson_mut_doc_free(doc);
         if (!written) {
-            warnings.push_back({path_to_utf8(file), "Could not encode the usage cache"});
+            warnings.push_back({path_to_utf8(file), "Could not encode the usage cache", WarningKind::Cache});
             return;
         }
-        std::ofstream output(file, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            std::free(written);
-            warnings.push_back({path_to_utf8(file), "Could not write the usage cache"});
-            return;
-        }
-        output.write(written, static_cast<std::streamsize>(length));
+        std::string write_error;
+        const bool saved = write_file_atomic(file, std::string_view(written, length), write_error);
         std::free(written);
+        if (!saved) warnings.push_back({path_to_utf8(file), "Could not write the usage cache", WarningKind::Cache});
     }
 };
 
@@ -278,92 +269,35 @@ LoadOutput load_usage(const LoadOptions& options) {
             if (loaded_prices)
                 output.used_price_file = true;
             else
-                output.warnings.push_back({path_to_utf8(prices), "Ignoring price snapshot: " + price_error});
+                output.warnings.push_back(
+                    {path_to_utf8(prices), "Ignoring price snapshot: " + price_error, WarningKind::Info});
         }
     }
     if (!loaded_prices && !output.prices.load_embedded()) {
-        output.warnings.push_back({"", "Embedded price snapshot could not be read"});
+        output.warnings.push_back({"", "Embedded price snapshot could not be read", WarningKind::Info});
     }
 
+    const auto stop_requested = [&] { return options.cancel && options.cancel->load(std::memory_order_relaxed); };
+    const auto check_cancel = [&] {
+        if (stop_requested()) throw ScanCancelled{};
+    };
     try {
+        check_cancel();
         DiscoverResult discovered = discover_logs(options.discover);
+        check_cancel();
         output.warnings.insert(output.warnings.end(), discovered.warnings.begin(), discovered.warnings.end());
-        output.scan.home = discovered.home;
-        output.scan.home_missing = discovered.home_missing;
-        output.scan.searched = discovered.searched;
-        output.scan.recent_cutoff_ms = options.recent_cutoff_ms;
-        for (int i = 0; i < kSourceCount; ++i) {
-            output.scan.sources[i].source = static_cast<Source>(i);
-            output.scan.sources[i].discover_ms = discovered.discover_ms[i];
-            output.scan.sources[i].not_opened = discovered.not_opened[i];
-        }
-        auto note_for = [&](Source source) {
-            int files = 0;
-            std::string where;
-            bool any = false;
-            for (const auto& dir : discovered.searched) {
-                if (dir.source != source) continue;
-                any = true;
-                files += dir.files;
-                if (!where.empty()) where += ", ";
-                where += dir.path;
-                if (!dir.exists) {
-                    where += " ";
-                    where += tr(options.language, "missingDir");
-                }
-            }
-            if (files > 0) return std::string();
-            const std::string name = tr(options.language, source_name(source));
-            if (!any) return std::string(tr(options.language, "noHome"));
-            return std::string(tr(options.language, "noWord")) + " " + name + " " +
-                   tr(options.language, "logsFoundAt") + " " + where;
-        };
-        for (int i = 0; i < kSourceCount; ++i) {
-            const Source source = static_cast<Source>(i);
-            output.scan.sources[i].note = note_for(source);
-            bool any = false;
-            bool any_exists = false;
-            int files = 0;
-            for (const auto& dir : discovered.searched) {
-                if (dir.source != source) continue;
-                any = true;
-                if (dir.exists) any_exists = true;
-                files += dir.files;
-            }
-            if (!any)
-                output.scan.sources[i].status = SourceStatus::NoHome;
-            else if (!any_exists)
-                output.scan.sources[i].status = SourceStatus::FolderMissing;
-            else if (files == 0)
-                output.scan.sources[i].status = SourceStatus::NoLogs;
-            else
-                output.scan.sources[i].status = SourceStatus::Ok;
-        }
-
-        std::vector<int> recent[kSourceCount];
-        std::vector<int> deferred[kSourceCount];
-        for (int index = 0; index < static_cast<int>(discovered.files.size()); ++index) {
-            const LogFile& file = discovered.files[static_cast<std::size_t>(index)];
-            const int slot = static_cast<int>(file.source);
-            auto& scan = output.scan.sources[slot];
-            ++scan.files;
-            scan.bytes += file.size;
-            const bool is_recent = options.recent_cutoff_ms <= 0 || file.mtime_unix_ms <= 0 ||
-                                   file.mtime_unix_ms >= options.recent_cutoff_ms;
-            if (is_recent) {
-                ++scan.recent_files;
-                recent[slot].push_back(index);
-            } else {
-                ++scan.deferred_files;
-                deferred[slot].push_back(index);
-            }
-        }
+        ScanPlan plan = plan_scan(discovered, options.recent_cutoff_ms);
+        output.scan = std::move(plan.scan);
+        const auto& recent = plan.recent;
+        const auto& deferred = plan.deferred;
 
         Cache cache(options.data_dir, options.use_cache, options.write_cache);
         struct Piece {
             std::vector<UsageRecord> records;
             std::vector<Warning> warnings;
             bool tail_ok = false;
+            // The read failed; keep the warning for this scan but never cache the file as read.
+            bool unread = false;
         };
         std::vector<Piece> pieces(discovered.files.size());
         FileProgress progress;
@@ -419,7 +353,7 @@ LoadOutput load_usage(const LoadOptions& options) {
             pool.reserve(static_cast<std::size_t>(threads));
             for (int t = 0; t < threads; ++t) {
                 pool.emplace_back([&] {
-                    while (true) {
+                    while (!stop_requested()) {
                         const int job = cursor.fetch_add(1);
                         if (job >= static_cast<int>(tasks.size())) return;
                         const Task& task = tasks[static_cast<std::size_t>(job)];
@@ -429,8 +363,9 @@ LoadOutput load_usage(const LoadOptions& options) {
                             ParseResult parsed = parse_log_file(file, task.tail ? task.offset : 0);
                             if (task.tail && parsed.rejected_tail)
                                 parsed = parse_log_file(file, 0);
-                            else if (task.tail)
+                            else if (task.tail && !parsed.unread)
                                 piece.tail_ok = true;
+                            piece.unread = parsed.unread;
                             piece.records = std::move(parsed.records);
                             piece.warnings = std::move(parsed.warnings);
                         } catch (const std::exception& ex) {
@@ -438,9 +373,9 @@ LoadOutput load_usage(const LoadOptions& options) {
                             warning.path = path_to_utf8(file.path);
                             warning.message = ex.what();
                             warning.kind = WarningKind::Failed;
-                            warning.kind_set = true;
                             warning.source = file.source;
                             warning.source_set = true;
+                            piece.unread = true;
                             piece.warnings.push_back(std::move(warning));
                         }
                         bump(file.source);
@@ -448,6 +383,8 @@ LoadOutput load_usage(const LoadOptions& options) {
                 });
             }
             for (auto& thread : pool) thread.join();
+            // Files the pool skipped have empty pieces; none of them may reach the cache.
+            check_cancel();
             for (const Task& task : tasks) {
                 const LogFile& file = discovered.files[static_cast<std::size_t>(task.index)];
                 Piece& piece = pieces[static_cast<std::size_t>(task.index)];
@@ -462,18 +399,20 @@ LoadOutput load_usage(const LoadOptions& options) {
                         piece.warnings = warnings;
                     }
                 }
+                // An unread file is not stored. A cached entry from an earlier good read stays, so the
+                // next scan retries this file instead of trusting an empty result or tail-reading from it.
+                if (piece.unread) continue;
                 cache.put(file, piece.records, piece.warnings);
             }
         };
 
-        std::vector<UsageRecord> raw[kSourceCount];
+        std::vector<std::vector<UsageRecord>> raw(kSourceCount);
         auto absorb = [&](const std::vector<int>& indexes, int slot) {
             for (int index : indexes) {
                 Piece& piece = pieces[static_cast<std::size_t>(index)];
                 raw[slot].insert(raw[slot].end(), std::make_move_iterator(piece.records.begin()),
                                  std::make_move_iterator(piece.records.end()));
                 for (auto& warning : piece.warnings) {
-                    classify_warning(warning);
                     if (!warning.source_set) {
                         warning.source = discovered.files[static_cast<std::size_t>(index)].source;
                         warning.source_set = true;
@@ -482,85 +421,62 @@ LoadOutput load_usage(const LoadOptions& options) {
                 }
             }
         };
-        auto publish = [&](bool recent_done, bool done) {
-            if (!options.on_snapshot) return;
-            std::vector<Warning> ignored;
-            std::vector<UsageRecord> view = dedup_claude(raw[0]);
-            auto codex = dedup_codex(raw[1], ignored);
-            auto grok = dedup_grok(raw[2]);
-            auto pi = dedup_pi(raw[static_cast<int>(Source::Pi)]);
-            auto dsh = dedup_dsh(raw[static_cast<int>(Source::Dsh)]);
-            view.insert(view.end(), std::make_move_iterator(codex.begin()), std::make_move_iterator(codex.end()));
-            view.insert(view.end(), std::make_move_iterator(grok.begin()), std::make_move_iterator(grok.end()));
-            view.insert(view.end(), std::make_move_iterator(pi.begin()), std::make_move_iterator(pi.end()));
-            view.insert(view.end(), std::make_move_iterator(dsh.begin()), std::make_move_iterator(dsh.end()));
+        auto notify = [&](const std::vector<UsageRecord>& rows, bool recent_done, bool done) {
             ScanUpdate update;
             update.recent_complete = recent_done;
             update.done = done;
             try {
-                options.on_snapshot(view, output.prices, output.scan, update);
+                options.on_snapshot(rows, output.prices, output.scan, update);
             } catch (const std::exception& ex) {
-                output.warnings.push_back({"", ex.what()});
+                output.warnings.push_back({"", ex.what(), WarningKind::Info});
             }
+        };
+        // A partial view while files are still being read. The finished rows are published once,
+        // after the final dedup, from output.records (raw is moved out by then).
+        auto publish = [&](bool recent_done) {
+            if (!options.on_snapshot) return;
+            std::vector<Warning> ignored;
+            notify(dedup_sources(raw, ignored), recent_done, false);
         };
 
         bool any_deferred = false;
         for (int slot = 0; slot < kSourceCount; ++slot) {
+            check_cancel();
             if (!deferred[slot].empty()) any_deferred = true;
             const auto parse_started = std::chrono::steady_clock::now();
             parse_list(recent[slot]);
             absorb(recent[slot], slot);
             output.scan.sources[slot].parse_ms +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - parse_started).count();
-            publish(false, false);
+            publish(false);
         }
-        publish(true, !any_deferred);
+        publish(true);
         if (any_deferred) {
             for (int slot = 0; slot < kSourceCount; ++slot) {
+                check_cancel();
                 const auto parse_started = std::chrono::steady_clock::now();
                 parse_list(deferred[slot]);
                 absorb(deferred[slot], slot);
                 output.scan.sources[slot].parse_ms +=
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - parse_started).count();
-                publish(true, false);
+                publish(true);
             }
         }
 
-        output.records = dedup_claude(std::move(raw[0]));
-        auto codex = dedup_codex(std::move(raw[1]), output.warnings);
-        auto grok = dedup_grok(std::move(raw[2]));
-        auto pi = dedup_pi(std::move(raw[static_cast<int>(Source::Pi)]));
-        auto dsh = dedup_dsh(std::move(raw[static_cast<int>(Source::Dsh)]));
-        output.records.insert(output.records.end(), std::make_move_iterator(codex.begin()),
-                              std::make_move_iterator(codex.end()));
-        output.records.insert(output.records.end(), std::make_move_iterator(grok.begin()),
-                              std::make_move_iterator(grok.end()));
-        output.records.insert(output.records.end(), std::make_move_iterator(pi.begin()),
-                              std::make_move_iterator(pi.end()));
-        output.records.insert(output.records.end(), std::make_move_iterator(dsh.begin()),
-                              std::make_move_iterator(dsh.end()));
+        output.records = dedup_sources(std::move(raw), output.warnings);
         output.scan.unpriced_models = collect_unpriced_models(output.records, output.prices);
-        for (const auto& record : output.records) {
-            auto& scan = output.scan.sources[static_cast<int>(record.source)];
-            ++scan.rows;
-            std::int64_t row_tokens = 0;
-            const bool row_ok =
-                checked_add(row_tokens, record.input_tokens) && checked_add(row_tokens, record.output_tokens) &&
-                checked_add(row_tokens, record.cache_creation_tokens) &&
-                checked_add(row_tokens, record.cache_read_tokens) && checked_add(row_tokens, record.unexplained_tokens);
-            if (!row_ok || !checked_add(scan.tokens, row_tokens)) {
-                if (scan.note.empty()) scan.note = "A token total overflowed";
-            }
-            if (record.timestamp_ms > scan.latest_ms) scan.latest_ms = record.timestamp_ms;
-        }
+        add_row_stats(output.scan, output.records);
+        check_cancel();
         cache.retain(discovered.files);
         output.scan.wrote_cache = cache.enabled && cache.dirty;
         cache.save(output.warnings);
-        publish(true, true);
+        if (options.on_snapshot) notify(output.records, true, true);
+    } catch (const ScanCancelled&) {
+        output.cancelled = true;
+        output.records.clear();
     } catch (const std::exception& ex) {
         note_scan_exception(output.scan, output.warnings, ex.what());
     }
-    for (auto& warning : output.warnings) classify_warning(warning);
     output.scan.total_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
     return output;

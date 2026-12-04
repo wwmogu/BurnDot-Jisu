@@ -1,54 +1,42 @@
 #include "settings_window.hpp"
-#include "ads.hpp"
+#include "settings_layout.hpp"
 #include "native_properties.hpp"
+#include <shellapi.h>
 #include "utf.hpp"
 #include "ui_strings.hpp"
 #include "burndot/zones.hpp"
 #include <windowsx.h>
 #include "burndot/geometry.hpp"
+#include "burndot/ball_readout.hpp"
+#include "burndot/i18n.hpp"
+#include "burndot/price_update.hpp"
+#include "burndot/record.hpp"
+#include "burndot/scan.hpp"
+#include "burndot/settings.hpp"
+#include "burndot/skin.hpp"
+#include "burndot/skin_store.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
+#include "burndot/version.hpp"
+
+#include <algorithm>
+#include <thread>
 
 namespace ui {
+using namespace settings_detail;
 namespace {
 constexpr UINT kPriceDone = WM_APP + 8;
+// True while a price download thread runs. The thread clears it when it ends, which may be after
+// Settings has closed: closing does not wait for the download.
+std::atomic<bool> price_download_running{false};
 struct PriceNote {
     bool ok = false;
     std::string detail;
 };
-std::wstring fill_n(const std::wstring& text, int count) {
-    std::wstring out = text;
-    const auto at = out.find(L"{n}");
-    if (at != std::wstring::npos) out.replace(at, 3, std::to_wstring(count));
-    return out;
-}
 }  // namespace
-
-std::wstring SettingsWindow::label(const char* key) const { return widen(ui_string(settings->language, key)); }
-void SettingsWindow::path_caption() {
-    SetWindowTextW(path_label, pending_dir.empty() ? label("notSaving").c_str() : pending_dir.c_str());
-    price_caption();
-}
-void SettingsWindow::price_caption() {
-    if (!price_label) return;
-    const bool file = !pending_dir.empty() && std::filesystem::is_regular_file(pending_dir / "prices.json");
-    SetWindowTextW(price_label, label(file ? "priceFile" : "priceBuiltin").c_str());
-}
-void SettingsWindow::source_captions() {
-    for (const auto& spec : burndot::source_registry()) {
-        const int slot = static_cast<int>(spec.id);
-        const std::wstring text = label("onBall") + L"  " + label(spec.label_key);
-        SetWindowTextW(source_checks[slot], text.c_str());
-        const auto& scan_row = scan.sources[slot];
-        std::wstring status = label("folderMissing");
-        if (scan_row.status == burndot::SourceStatus::Ok)
-            status = fill_n(label("filesCount"), scan_row.files);
-        else if (scan_row.status == burndot::SourceStatus::NoLogs)
-            status = label("noLogsYet");
-        else if (scan_row.status == burndot::SourceStatus::NoHome)
-            status = label("noAgentLogs");
-        SetWindowTextW(source_status[slot], status.c_str());
-    }
-}
-std::vector<std::string> SettingsWindow::zone_catalog() const {
+void SettingsWindow::filter_zones(const std::wstring& typed) {
+    if (zone_guard || !zone_box) return;
+    zone_guard = true;
     std::vector<std::string> names;
     names.push_back(narrow(label("systemZoneLong")));
     names.emplace_back("UTC");
@@ -58,12 +46,19 @@ std::vector<std::string> SettingsWindow::zone_catalog() const {
          {"UTC-3:30", "UTC+3:30", "UTC+5:30", "UTC+5:45", "UTC+6:30", "UTC+8:45", "UTC+9:30", "UTC+12:45"})
         names.emplace_back(zone);
     for (const auto& zone : burndot::iana_zone_names()) names.push_back(zone);
-    return names;
+    SendMessageW(zone_box, CB_RESETCONTENT, 0, 0);
+    for (const auto& name : burndot::filter_zones(narrow(typed), names)) {
+        const std::wstring wide = widen(name);
+        SendMessageW(zone_box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str()));
+    }
+    SetWindowTextW(zone_box, typed.c_str());
+    SendMessageW(zone_box, CB_SETEDITSEL, 0,
+                 MAKELPARAM(static_cast<int>(typed.size()), static_cast<int>(typed.size())));
+    zone_guard = false;
 }
-bool SettingsWindow::zone_accepted(std::string& stored) const {
-    wchar_t text[160]{};
-    GetWindowTextW(zone_box, text, 160);
-    stored = narrow(text);
+
+bool SettingsWindow::zone_accepted(const std::wstring& typed, std::string& stored) const {
+    stored = narrow(typed);
     for (const char* alias : {"", "local", "Local", "System"})
         if (stored == alias) {
             stored = "local";
@@ -78,322 +73,519 @@ bool SettingsWindow::zone_accepted(std::string& stored) const {
     std::string error;
     return burndot::TimeZone::parse(stored, zone, error);
 }
-void SettingsWindow::note_zone(const std::wstring& current) {
+
+// Enter, leaving the box, or picking from its list: a zone that parses is applied; anything else
+// keeps the zone in use and shows the error line until the text is fixed.
+void SettingsWindow::commit_zone() {
+    if (!zone_box) return;
+    wchar_t text[160]{};
+    GetWindowTextW(zone_box, text, 160);
     std::string stored;
-    zone_ok = current.empty() || zone_accepted(stored);
-    if (zone_error) {
-        SetWindowTextW(zone_error, zone_ok ? L"" : label("unknownZone").c_str());
-        ShowWindow(zone_error, zone_ok ? SW_HIDE : SW_SHOW);
+    const bool ok = zone_accepted(text, stored);
+    if (ok != !zone_error) {
+        zone_error = !ok;
+        build();
+        repaint();
     }
+    if (!ok || stored == settings->timezone) return;
+    auto draft = *settings;
+    draft.timezone = stored;
+    commit(draft, active_dir);
 }
-void SettingsWindow::apply() {
-    std::string zone;
-    if (!zone_accepted(zone)) {
-        note_zone(widen(zone));
+
+LRESULT CALLBACK SettingsWindow::zone_proc(HWND child, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR data) {
+    auto* self = reinterpret_cast<SettingsWindow*>(data);
+    switch (msg) {
+        case WM_MOUSEWHEEL:
+            // The wheel never changes the zone; it scrolls the page unless the list is open.
+            if (!SendMessageW(self->zone_box, CB_GETDROPPEDSTATE, 0, 0))
+                return SendMessageW(self->hwnd, msg, wp, lp);
+            break;
+        case WM_GETDLGCODE:
+            return DefSubclassProc(child, msg, wp, lp) | DLGC_WANTALLKEYS;
+        case WM_KEYDOWN:
+            if (wp == VK_TAB) {
+                // Leaves the box for the kit's controls on either side of it.
+                SetFocus(self->hwnd);
+                self->page.set_focus(GetKeyState(VK_SHIFT) < 0 ? kWeekStart : kTheme);
+                self->repaint(true);
+                return 0;
+            }
+            if (wp == VK_RETURN) {
+                if (SendMessageW(self->zone_box, CB_GETDROPPEDSTATE, 0, 0)) {
+                    const LRESULT at = SendMessageW(self->zone_box, CB_GETCURSEL, 0, 0);
+                    wchar_t item[160]{};
+                    if (SendMessageW(self->zone_box, CB_GETLBTEXT, static_cast<WPARAM>(at < 0 ? 0 : at),
+                                     reinterpret_cast<LPARAM>(item)) != CB_ERR)
+                        self->filter_zones(item);
+                    SendMessageW(self->zone_box, CB_SHOWDROPDOWN, FALSE, 0);
+                }
+                self->commit_zone();
+                return 0;
+            }
+            if (wp == VK_ESCAPE) {
+                if (SendMessageW(self->zone_box, CB_GETDROPPEDSTATE, 0, 0)) break;
+                DestroyWindow(self->hwnd);
+                return 0;
+            }
+            break;
+        case WM_CHAR:
+            if (wp == L'\t' || wp == L'\r' || wp == 27) return 0;  // no beep
+            break;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(child, zone_proc, 0);
+            break;
+    }
+    return DefSubclassProc(child, msg, wp, lp);
+}
+
+// ---- Applying changes ----
+
+bool SettingsWindow::commit(const burndot::Settings& draft, const Path& dir) {
+    auto chinese = draft;
+    chinese.language = "zh";
+    const bool ok = host.persist(hwnd, chinese, dir);
+    if (ok) {
+        active_dir = dir;
+        status = active_dir.empty() ? label("sessionOnly") : std::wstring();
+    }
+    // Rebuilt either way: on a refusal the controls show the values in use again.
+    build();
+    repaint();
+    return ok;
+}
+
+void SettingsWindow::change(int id, int value) {
+    if (id == kAdIntensity) {
+        if (!host.ads || !host.persist_ads || value < 0 || value > static_cast<int>(jisu::Intensity::Bundleware)) return;
+        auto ads = *host.ads;
+        ads.intensity = static_cast<jisu::Intensity>(value);
+        ads.enabled = ads.intensity != jisu::Intensity::Off;
+        host.persist_ads(hwnd, ads, active_dir);
+        refresh();
         return;
     }
     auto draft = *settings;
-    const auto selection = [](HWND box) { return SendMessageW(box, CB_GETCURSEL, 0, 0); };
-    const auto checked = [](HWND box) { return SendMessageW(box, BM_GETCHECK, 0, 0) == BST_CHECKED; };
-    draft.language = "zh";
-    const auto mode = selection(mode_box);
-    draft.cost_mode = mode == 1 ? "calculate" : mode == 2 ? "display" : "auto";
-    draft.timezone = zone;
-    draft.start_of_week = selection(week_box) == 1 ? "sunday" : "monday";
-    const auto opacity = selection(opacity_box);
-    draft.opacity_percent = opacity == 2 ? 60 : opacity == 1 ? 80 : 100;
-    draft.always_on_top = checked(top_box);
-    const auto face = selection(face_box);
-    draft.ball_face = face == 1 ? "todayTokens" : face == 2 ? "weekCost" : "todayCost";
-    draft.ball_sources = 0;
+    if (id == kWeekStart) draft.start_of_week = value == 1 ? "sunday" : "monday";
+    if (id == kTheme && value >= 0 && value < 3) draft.theme = kThemes[value];
+    if (id == kSkin && value >= 0 && static_cast<std::size_t>(value) < skins.size())
+        draft.skin = skins[static_cast<std::size_t>(value)].setting;
+    if (id == kBallFace && value >= 0 && value < 3) draft.ball_face = kFaces[value];
+    if (id == kOpacity) draft.opacity_percent = value;
+    if (id == kAlwaysOnTop) draft.always_on_top = value != 0;
+    // On: always recalculate from the price table; off: Auto (a stored "display" also turns into Auto).
+    if (id == kCostMode) draft.cost_mode = value ? "calculate" : "auto";
+    if (id == kHolidays) draft.exclude_cn_holidays = value != 0;
     for (const auto& spec : burndot::source_registry()) {
-        if (checked(source_checks[static_cast<int>(spec.id)])) draft.ball_sources |= spec.mask_bit;
+        if (id != kSourceBase + static_cast<int>(spec.id)) continue;
+        draft.ball_sources = value ? (draft.ball_sources | spec.mask_bit) : (draft.ball_sources & ~spec.mask_bit);
     }
-    draft.exclude_cn_holidays = checked(holiday_box);
-    const bool relabel = draft.language != settings->language;
-    if (!host.persist(hwnd, draft, pending_dir)) return;
-    if (host.persist_ads) {
-        jisu::Settings ads = host.ads;
-        const auto intensity = selection(intensity_box);
-        ads.intensity = intensity == 0   ? jisu::Intensity::Off
-                        : intensity == 1 ? jisu::Intensity::Mild
-                        : intensity == 3 ? jisu::Intensity::Bundleware
-                                         : jisu::Intensity::Annoying;
-        ads.enabled = ads.intensity != jisu::Intensity::Off;
-        host.persist_ads(hwnd, ads, pending_dir);
-        host.ads = ads;
-    }
-    if (relabel) {
-        SetWindowTextW(hwnd, label("settings").c_str());
-        for (const auto& item : captions) SetWindowTextW(item.hwnd, label(item.key).c_str());
-        populate(*settings);
-        path_caption();
-        source_captions();
-    }
-    SetWindowTextW(status_label, label(pending_dir.empty() ? "appliedSession" : "applied").c_str());
+    commit(draft, active_dir);
 }
+
+void SettingsWindow::refresh() {
+    if (!hwnd) return;
+    build();
+    repaint();
+}
+
+void SettingsWindow::handle(const kit::Event& event) {
+    switch (event.type) {
+        case kit::EventType::None:
+            return;
+        case kit::EventType::Redraw:
+            repaint();
+            return;
+        case kit::EventType::Changed:
+            if (event.id >= kSourceOpenBase && event.id < kSourceOpenBase + burndot::kSourceCount) {
+                // Opening a source shows its details below it; nothing is saved.
+                const unsigned bit = 1u << (event.id - kSourceOpenBase);
+                expanded = event.value ? (expanded | bit) : (expanded & ~bit);
+                build();
+                repaint(false, event.id);
+                return;
+            }
+            if (event.id == kOpacity) {
+                // The value label follows the knob at once; the setting is saved as it moves.
+                if (auto* c = page.find(kOpacity)) c->value_text = std::to_wstring(event.value) + L" %";
+            }
+            change(event.id, event.value);
+            repaint(false, event.id);
+            return;
+        case kit::EventType::OpenMenu: {
+            const kit::Control* c = page.find(event.id);
+            if (!c) return;
+            const int chosen = kit::show_menu(hwnd, *c, page.on_page(*c));
+            handle(page.choose(event.id, chosen));
+            return;
+        }
+        case kit::EventType::Activated:
+            if (event.id >= kPageBase && event.id < kPageBase + kPageCount) {
+                tab = static_cast<Tab>(event.id - kPageBase);
+                page.scroll.offset = 0;
+                build();
+                repaint(true);
+            } else if (event.id == kClose) {
+                DestroyWindow(hwnd);
+            } else if (event.id == kBrowse) {
+                choose_folder();
+            } else if (event.id == kUpdatePrices) {
+                update_prices();
+            } else if (event.id == kRescan) {
+                host.rescan();
+            } else if (event.id == kReport) {
+                host.report();
+            } else if (event.id == kAdMembership && host.open_membership) {
+                host.open_membership(hwnd);
+            } else if (event.id == kAdArcade && host.open_arcade) {
+                host.open_arcade();
+            } else if (event.id == kAdDisable && host.disable_ads) {
+                host.disable_ads();
+                refresh();
+            } else if (event.id >= kSkinTileBase && event.id < kSkinTileBase + static_cast<int>(skins.size())) {
+                // A skin tile was chosen (click, Space or an arrow): it applies at once.
+                const std::string before = settings->skin;
+                change(kSkin, event.id - kSkinTileBase);
+                if (settings->skin != before) repaint(false, event.id);
+            } else if (event.id == kOpenSkins) {
+                open_skins_folder();
+            }
+            return;
+    }
+}
+
+// Opens <data folder>/skins in Explorer, creating it first so that there is somewhere to put a skin.
+void SettingsWindow::open_skins_folder() {
+    if (active_dir.empty()) return;
+    const Path folder = active_dir / "skins";
+    std::error_code error;
+    std::filesystem::create_directories(folder, error);
+    // Only a real folder is opened: a file named "skins" could otherwise be run through a default extension.
+    if (!std::filesystem::is_directory(folder, error)) return;
+    const std::wstring target = folder.wstring() + L"\\";
+    ShellExecuteW(hwnd, L"explore", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// The data folder changes only on an explicit pick and a confirmation; then BurnDot scans again.
+void SettingsWindow::choose_folder() {
+    const auto path = host.pick_folder(hwnd);
+    if (!path || *path == active_dir) return;
+    const std::wstring question = fill(label("folderConfirm"), L"{path}", path->wstring());
+    if (MessageBoxW(hwnd, question.c_str(), label("title").c_str(), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    commit(*settings, *path);
+}
+
 void SettingsWindow::finish_price(bool ok, const std::string& detail) {
     updating = false;
-    if (update_button) {
-        SetWindowTextW(update_button, label("updatePrices").c_str());
-        EnableWindow(update_button, TRUE);
-    }
-    std::wstring text = label(ok ? "priceOk" : "priceFail");
-    if (!detail.empty()) text += L" " + widen(detail);
-    SetWindowTextW(status_label, text.c_str());
-    price_caption();
-    if (ok) host.prices_changed(pending_dir);
+    status = label(ok ? "priceOk" : "priceFail");
+    if (!detail.empty()) status += L" " + widen(detail);
+    build();
+    repaint();
+    if (ok) host.prices_changed(active_dir);
 }
+
 void SettingsWindow::update_prices() {
-    const auto title = label("title");
     if (updating) return;
-    if (pending_dir.empty()) {
+    const auto title = label("title");
+    if (active_dir.empty()) {
         MessageBoxW(hwnd, label("notSaving").c_str(), title.c_str(), MB_ICONINFORMATION);
         return;
     }
     if (MessageBoxW(hwnd, label("updateConfirm").c_str(), title.c_str(), MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    if (price_thread.joinable()) price_thread.join();
+    if (price_download_running.load()) {
+        // A download started before Settings was last closed is still running.
+        status = label("updating");
+        build();
+        repaint();
+        return;
+    }
     updating = true;
-    SetWindowTextW(update_button, label("updating").c_str());
-    EnableWindow(update_button, FALSE);
-    const Path dir = pending_dir;
+    status = label("updating");
+    build();
+    repaint();
+    const Path dir = active_dir;
     const HWND window = hwnd;
-    price_thread = std::thread([dir, window] {
-        const auto result = burndot::update_prices(dir, {});
-        auto* note = new PriceNote{result.ok, result.message};
-        if (!PostMessageW(window, kPriceDone, 0, reinterpret_cast<LPARAM>(note))) delete note;
-    });
-}
-void SettingsWindow::rebuild_font() {
-    if (!hwnd) return;
-    const UINT dpi = window_dpi(hwnd);
-    HFONT next = CreateFontW(-pixels(15, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH,
-                             theme::family(settings && settings->language == "zh"));
-    for (const auto& child : children) SendMessageW(child.hwnd, WM_SETFONT, reinterpret_cast<WPARAM>(next), TRUE);
-    if (font) DeleteObject(font);
-    font = next;
-}
-void SettingsWindow::layout() {
-    if (!hwnd) return;
-    RECT client{};
-    GetClientRect(hwnd, &client);
-    const auto dpi = window_dpi(hwnd);
-    const int view = std::max(1, static_cast<int>(dips(client.bottom, dpi)));
-    scroll.measure({0, 0, 500, view}, content_dip);
-    SCROLLINFO si{};
-    si.cbSize = sizeof(si);
-    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
-    si.nMax = content_dip - 1;
-    si.nPage = static_cast<UINT>(view);
-    si.nPos = scroll.offset();
-    SetScrollInfo(hwnd, SB_VERT, &si, TRUE);
-    for (const auto& child : children) {
-        const auto& r = child.rect;
-        MoveWindow(child.hwnd, pixels(r.x, dpi), pixels(r.y - scroll.offset(), dpi), pixels(r.w, dpi), pixels(r.h, dpi),
-                   TRUE);
+    price_download_running.store(true);
+    try {
+        // Detached: closing Settings must not wait for the network. The thread uses only copies, and the
+        // message to a closed window fails, so the note is freed here.
+        std::thread([dir, window] {
+            const auto result = burndot::update_prices(dir, {});
+            auto* note = new PriceNote{result.ok, result.message};
+            if (!PostMessageW(window, kPriceDone, 0, reinterpret_cast<LPARAM>(note))) delete note;
+            price_download_running.store(false);
+        }).detach();
+    } catch (...) {
+        price_download_running.store(false);
+        finish_price(false, {});
     }
 }
-void SettingsWindow::show(HWND owner, HWND panel, HMONITOR monitor, const DialogStyle& style,
+
+// ---- The window ----
+
+void SettingsWindow::repaint(bool focus_changed, int changed_id) {
+    if (!hwnd) return;
+    InvalidateRect(hwnd, nullptr, FALSE);
+    kit::publish(hwnd, label("settings"), page, focus_changed, changed_id);
+}
+
+void SettingsWindow::show(HWND owner, RECT anchor, HMONITOR monitor, const DialogStyle& dialog,
                           const burndot::Settings& data, const Path& dir, const burndot::ScanStats& usage,
-                          Host callbacks) {
+                          const std::vector<burndot::Warning>& problems, Host callbacks, std::optional<Tab> start) {
+    if (start) tab = *start;
     if (hwnd) {
+        if (start) {
+            page.scroll.offset = 0;
+            build();
+            page.set_focus(kPageBase + static_cast<int>(tab));
+            repaint(true);
+        }
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);
         return;
     }
     host = callbacks;
+    style = dialog;
     settings = &data;
-    pending_dir = dir;
-    scan = usage;
-    done = false;
-    scroll.scroll_by(-scroll.offset());
-    constexpr DWORD flags = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VSCROLL | WS_CLIPCHILDREN;
-    constexpr DWORD ex = WS_EX_TOPMOST | WS_EX_DLGMODALFRAME;
+    scan = &usage;
+    warnings = &problems;
+    active_dir = dir;
+    updating = false;
+    zone_error = false;
+    status = dir.empty() ? label("sessionOnly") : std::wstring();
+    page = {};
+    // Not topmost by itself: as a window owned by the ball it stays above the ball, and above other
+    // windows only while the ball is always on top.
+    constexpr DWORD flags = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    constexpr DWORD ex = WS_EX_CONTROLPARENT;
     const UINT dpi = dpi_for_monitor(monitor);
-    RECT frame{0, 0, pixels(500, dpi), pixels(620, dpi)};
+    RECT frame{0, 0, pixels(kWidth, dpi), pixels(kHeight, dpi)};
     adjust_frame(frame, flags, ex, dpi);
-    const auto r =
-        burndot::center_in_work(work_of(monitor), frame.right - frame.left, frame.bottom - frame.top).outer;
+    const int w = frame.right - frame.left, h = frame.bottom - frame.top;
+    const auto work = work_of(monitor);
+    burndot::Placement placed;
+    if (moved_to) {
+        placed = burndot::clamp_outer(work, moved_to->x, moved_to->y, w, h);
+    } else {
+        const burndot::PxRect around{anchor.left, anchor.top, anchor.right - anchor.left, anchor.bottom - anchor.top};
+        placed = burndot::place_beside(work, around, w, h, pixels(kGap, dpi));
+    }
+    const auto& r = placed.outer;
     auto instance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(owner, GWLP_HINSTANCE));
     hwnd = CreateWindowExW(ex, L"BurnDotJisuSettings", label("settings").c_str(), flags, r.x, r.y, r.w, r.h, owner,
                            nullptr, instance, this);
     if (!hwnd) return;
-    dark_caption(hwnd);
-    font = CreateFontW(-pixels(15, dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, theme::family(data.language == "zh"));
-    create_fields(
-        [&](const wchar_t* cls, const wchar_t* text, DWORD child_style, int x, int y, int w, int h, int id) {
-            HWND child = CreateWindowW(cls, text, WS_CHILD | WS_VISIBLE | child_style, 0, 0, 1, 1, hwnd,
-                                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
-            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
-            children.push_back({child, {x, y, w, h}});
-            return child;
-        },
-        style);
-    populate(data);
-    path_caption();
-    source_captions();
-    layout();
-    run_modal(hwnd, owner, panel);
-    if (price_thread.joinable()) price_thread.join();
-    MSG leftover{};
-    while (PeekMessageW(&leftover, hwnd, kPriceDone, kPriceDone, PM_REMOVE))
-        delete reinterpret_cast<PriceNote*>(leftover.lParam);
-    DestroyWindow(hwnd);
-    hwnd = nullptr;
-    children.clear();
-    captions.clear();
-    DeleteObject(font);
-    font = nullptr;
-}
-void SettingsWindow::filter_zones(const std::wstring& current) {
-    if (zone_guard || !zone_box) return;
-    zone_guard = true;
-    SendMessageW(zone_box, CB_RESETCONTENT, 0, 0);
-    for (const auto& name : burndot::filter_zones(narrow(current), zone_catalog())) {
-        const std::wstring wide = widen(name);
-        SendMessageW(zone_box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(wide.c_str()));
-    }
-    SetWindowTextW(zone_box, current.c_str());
-    SendMessageW(zone_box, CB_SETEDITSEL, 0,
-                 MAKELPARAM(static_cast<int>(current.size()), static_cast<int>(current.size())));
-    zone_guard = false;
-    note_zone(current);
-    bool exact = false;
-    const int count = static_cast<int>(SendMessageW(zone_box, CB_GETCOUNT, 0, 0));
-    for (int i = 0; i < count && !exact; ++i) {
-        wchar_t item[160]{};
-        SendMessageW(zone_box, CB_GETLBTEXT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(item));
-        exact = current == item;
-    }
-    if (!current.empty() && !exact) SendMessageW(zone_box, CB_SHOWDROPDOWN, TRUE, 0);
-}
-void SettingsWindow::populate(const burndot::Settings& s) {
-    auto choices = [&](HWND box, std::initializer_list<const char*> keys, int selection) {
-        SendMessageW(box, CB_RESETCONTENT, 0, 0);
-        for (auto key : keys) SendMessageW(box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label(key).c_str()));
-        SendMessageW(box, CB_SETCURSEL, selection, 0);
-    };
+    themed_caption(hwnd);
+    set_app_icons(hwnd);
+    zone_box = CreateWindowW(L"COMBOBOX", L"", WS_CHILD | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL, 0,
+                             0, 1, 1, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kZoneBox)), instance, nullptr);
+    make_zone_font();
     accessible_property(zone_box, label("timezone").c_str());
-    choices(mode_box, {"modeAuto", "modeCalculate", "modeDisplay"},
-            s.cost_mode == "calculate" ? 1
-            : s.cost_mode == "display" ? 2
-                                       : 0);
-    choices(week_box, {"monday", "sunday"}, s.start_of_week == "sunday");
-    SendMessageW(opacity_box, CB_RESETCONTENT, 0, 0);
-    for (auto percent : {L"100%", L"80%", L"60%"})
-        SendMessageW(opacity_box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(percent));
-    SendMessageW(opacity_box, CB_SETCURSEL, s.opacity_percent <= 70 ? 2 : s.opacity_percent <= 90 ? 1 : 0, 0);
-    auto face = burndot::ball_face_from_name(s.ball_face);
-    choices(face_box, {"faceTodayCost", "faceTodayTokens", "faceWeekCost"},
-            face == burndot::BallFace::TodayTokens ? 1
-            : face == burndot::BallFace::WeekCost  ? 2
-                                                      : 0);
-    auto check = [](HWND box, bool enabled) {
-        SendMessageW(box, BM_SETCHECK, enabled ? BST_CHECKED : BST_UNCHECKED, 0);
-    };
-    check(top_box, s.always_on_top);
-    check(holiday_box, s.exclude_cn_holidays);
-    SYSTEMTIME now{};
-    GetLocalTime(&now);
-    if (now.wYear > burndot::cn_holiday_last_year()) {
-        EnableWindow(holiday_box, FALSE);
-        SetWindowTextW(status_label, fill_n(label("holidayEnded"), burndot::cn_holiday_last_year()).c_str());
+    SetWindowSubclass(zone_box, zone_proc, 0, reinterpret_cast<DWORD_PTR>(this));
+    COMBOBOXINFO info{};
+    info.cbSize = sizeof(info);
+    if (GetComboBoxInfo(zone_box, &info) && info.hwndItem)
+        SetWindowSubclass(info.hwndItem, zone_proc, 0, reinterpret_cast<DWORD_PTR>(this));
+    const std::string zone = data.timezone;
+    filter_zones(zone.empty() || zone == "local" ? label("systemZoneLong") : widen(zone));
+    build();
+    page.set_focus(kPageBase + static_cast<int>(tab));
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    repaint(true);
+}
+
+void SettingsWindow::key(WPARAM vk) {
+    using burndot::KitKey;
+    const bool shift = GetKeyState(VK_SHIFT) < 0, control = GetKeyState(VK_CONTROL) < 0;
+    if (vk == VK_ESCAPE) {
+        DestroyWindow(hwnd);
+        return;
     }
-    for (const auto& spec : burndot::source_registry())
-        check(source_checks[static_cast<int>(spec.id)], (s.ball_sources & spec.mask_bit) != 0);
-    source_captions();
-    filter_zones(s.timezone.empty() || s.timezone == "local" ? label("systemZoneLong") : widen(s.timezone));
-    sync_ads();
-}
-void SettingsWindow::sync_ads() {
-    if (!intensity_box) return;
-    SendMessageW(intensity_box, CB_RESETCONTENT, 0, 0);
-    for (const char* key : {"intensityOff", "intensityMild", "intensityAnnoying", "intensityBundleware"})
-        SendMessageW(intensity_box, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label(key).c_str()));
-    const auto intensity = host.ads.intensity;
-    const bool off = !host.ads.enabled || intensity == jisu::Intensity::Off;
-    const int sel = off ? 0 : intensity == jisu::Intensity::Mild ? 1 : intensity == jisu::Intensity::Bundleware ? 3 : 2;
-    SendMessageW(intensity_box, CB_SETCURSEL, sel, 0);
-}
-void SettingsWindow::run_modal(HWND window, HWND owner, HWND panel) {
-    EnableWindow(owner, FALSE);
-    if (panel) EnableWindow(panel, FALSE);
-    ShowWindow(window, SW_SHOW);
-    MSG msg{};
-    while (!done) {
-        const auto got = GetMessageW(&msg, nullptr, 0, 0);
-        if (!got) PostQuitMessage(static_cast<int>(msg.wParam));
-        if (got <= 0) break;
-        if (ads().route_ad_message(msg)) continue;
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN &&
-            (msg.hwnd == zone_box || IsChild(zone_box, msg.hwnd))) {
-            const LRESULT count = SendMessageW(zone_box, CB_GETCOUNT, 0, 0);
-            if (count > 0) {
-                wchar_t text[160]{};
-                SendMessageW(zone_box, CB_GETLBTEXT, 0, reinterpret_cast<LPARAM>(text));
-                SendMessageW(zone_box, CB_SHOWDROPDOWN, FALSE, 0);
-                filter_zones(text);
-            }
-            continue;
-        }
-        if (!IsDialogMessageW(window, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+    if (vk == VK_TAB && control) {
+        // Ctrl+Tab and Ctrl+Shift+Tab go to the next and previous page.
+        const int next = (static_cast<int>(tab) + (shift ? kPageCount - 1 : 1)) % kPageCount;
+        page.set_focus(kPageBase + next);
+        handle(page.key(KitKey::Enter));
+        return;
     }
-    EnableWindow(owner, TRUE);
-    if (panel) EnableWindow(panel, TRUE);
+    if (vk == VK_TAB) {
+        // The native time zone box sits between Week starts and Theme.
+        const bool to_zone = tab == Tab::General && IsWindowVisible(zone_box) &&
+                             ((!shift && page.focus() == kWeekStart) || (shift && page.focus() == kTheme));
+        if (to_zone) {
+            page.set_focus(0);
+            SetFocus(zone_box);
+            repaint(false);
+            return;
+        }
+        page.tab(shift);
+        place_zone_box();
+        repaint(true);
+        return;
+    }
+    KitKey k;
+    switch (vk) {
+        case VK_LEFT:
+            k = KitKey::Left;
+            break;
+        case VK_RIGHT:
+            k = KitKey::Right;
+            break;
+        case VK_UP:
+            k = KitKey::Up;
+            break;
+        case VK_DOWN:
+            k = KitKey::Down;
+            break;
+        case VK_HOME:
+            k = KitKey::Home;
+            break;
+        case VK_END:
+            k = KitKey::End;
+            break;
+        case VK_PRIOR:
+            k = KitKey::PageUp;
+            break;
+        case VK_NEXT:
+            k = KitKey::PageDown;
+            break;
+        case VK_SPACE:
+            k = KitKey::Space;
+            break;
+        case VK_RETURN:
+            k = KitKey::Enter;
+            break;
+        default:
+            return;
+    }
+    const int before = page.focus();
+    handle(page.key(k));
+    if (hwnd && page.focus() != before) {
+        place_zone_box();
+        repaint(true);
+    }
 }
+
 LRESULT CALLBACK SettingsWindow::proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE)
         SetWindowLongPtrW(window, GWLP_USERDATA,
                           reinterpret_cast<LONG_PTR>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams));
     auto* self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (!self) return DefWindowProcW(window, msg, wp, lp);
-    auto& area = self->scroll;
+    if (!self || !self->hwnd) return DefWindowProcW(window, msg, wp, lp);
+    const UINT dpi = window_dpi(window);
+    const float x = dips(GET_X_LPARAM(lp), dpi), y = dips(GET_Y_LPARAM(lp), dpi);
+    auto& page = self->page;
     switch (msg) {
-        case WM_CTLCOLORSTATIC:
-            if (reinterpret_cast<HWND>(lp) == self->zone_error) {
-                auto dc = reinterpret_cast<HDC>(wp);
-                SetTextColor(dc, RGB(232, 93, 76));
-                SetBkColor(dc, RGB(31, 35, 42));
-                SetDCBrushColor(dc, RGB(31, 35, 42));
-                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
-            }
-            return dark_field(wp);
-        case WM_CTLCOLORLISTBOX:
-        case WM_CTLCOLOREDIT:
-            return dark_field(wp);
-        case WM_ERASEBKGND:
-            return erase_dialog(window, wp);
-        case WM_SIZE:
-            self->layout();
-            return 0;
-        case WM_DPICHANGED:
-            suggested_rect(window, lp);
-            self->rebuild_font();
-            self->layout();
-            return 0;
-        case WM_MOUSEWHEEL:
-            area.wheel(GET_WHEEL_DELTA_WPARAM(wp), 2);
-            self->layout();
-            return 0;
-        case WM_VSCROLL: {
-            const int step = LOWORD(wp);
-            const int view = area.rect.h;
-            area.scroll_by(step == SB_LINEUP       ? -24
-                           : step == SB_LINEDOWN   ? 24
-                           : step == SB_PAGEUP     ? -view
-                           : step == SB_PAGEDOWN   ? view
-                           : step == SB_THUMBTRACK ? HIWORD(wp) - area.offset()
-                                                   : 0);
-            self->layout();
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC dc = BeginPaint(window, &ps);
+            draw_dialog(window, dc, self->style, [&](Canvas& c, IDWriteTextFormat*, D2D1_RECT_F) {
+                c.fill(D2D1::RectF(kNavWidth, 0, kNavWidth + 1, kHeight), Role::Border);
+                c.fill(D2D1::RectF(kNavWidth + 1, kHeight - kBarHeight, kWidth, kHeight - kBarHeight + 1), Role::Border);
+                page.paint(*c.target(), self->host.fonts(), &self->pixel_text, true);
+            });
+            EndPaint(window, &ps);
             return 0;
         }
-        case WM_CLOSE:
-            self->done = true;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLOREDIT:
+            return themed_field(wp);
+        case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window, 0};
+            TrackMouseEvent(&track);
+            self->handle(page.pointer_move(x, y));
+            if (page.pressed()) self->place_zone_box();
             return 0;
+        }
+        case WM_MOUSELEAVE:
+            self->handle(page.pointer_leave());
+            return 0;
+        case WM_LBUTTONDOWN: {
+            SetFocus(window);
+            const int before = page.focus();
+            self->handle(page.pointer_down(x, y));
+            if (page.pressed()) SetCapture(window);
+            if (page.focus() != before) self->repaint(true);
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            const bool captured = GetCapture() == window;
+            const auto event = page.pointer_up(x, y);
+            if (captured) ReleaseCapture();
+            self->handle(event);
+            if (self->hwnd) self->place_zone_box();
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            page.cancel_press();
+            self->repaint();
+            return 0;
+        case WM_MOUSEWHEEL:
+            self->handle(page.wheel(GET_WHEEL_DELTA_WPARAM(wp)));
+            self->place_zone_box();
+            return 0;
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (msg == WM_SYSKEYDOWN) break;
+            self->key(wp);
+            return 0;
+        case WM_SETFOCUS:
+        case WM_KILLFOCUS:
+            self->repaint(msg == WM_SETFOCUS);
+            return 0;
+        case WM_GETOBJECT: {
+            LRESULT result = 0;
+            if (access_wm_getobject(window, wp, lp, result)) return result;
+            break;
+        }
+        case WM_EXITSIZEMOVE: {
+            RECT r{};
+            if (GetWindowRect(window, &r)) self->moved_to = POINT{r.left, r.top};
+            return 0;
+        }
+        case WM_DPICHANGED:
+            suggested_rect(window, lp);
+            set_app_icons(window);
+            self->make_zone_font();
+            self->place_zone_box();
+            self->repaint();
+            return 0;
+        case WM_COMMAND:
+            if (LOWORD(wp) == kZoneBox) {
+                switch (HIWORD(wp)) {
+                    case CBN_EDITCHANGE: {
+                        wchar_t text[160]{};
+                        GetWindowTextW(self->zone_box, text, 160);
+                        self->filter_zones(text);
+                        if (text[0] && SendMessageW(self->zone_box, CB_GETCOUNT, 0, 0) > 0)
+                            SendMessageW(self->zone_box, CB_SHOWDROPDOWN, TRUE, 0);
+                        return 0;
+                    }
+                    case CBN_SELENDOK:
+                        if (!self->zone_guard) {
+                            const LRESULT at = SendMessageW(self->zone_box, CB_GETCURSEL, 0, 0);
+                            wchar_t item[160]{};
+                            if (at >= 0 && SendMessageW(self->zone_box, CB_GETLBTEXT, static_cast<WPARAM>(at),
+                                                        reinterpret_cast<LPARAM>(item)) != CB_ERR) {
+                                SetWindowTextW(self->zone_box, item);
+                                self->commit_zone();
+                            }
+                        }
+                        return 0;
+                    case CBN_SETFOCUS:
+                        page.set_focus(0);
+                        self->repaint();
+                        return 0;
+                    case CBN_KILLFOCUS:
+                        self->commit_zone();
+                        return 0;
+                }
+            }
+            break;
         case kPriceDone: {
             auto* note = reinterpret_cast<PriceNote*>(lp);
             if (note) {
@@ -402,89 +594,22 @@ LRESULT CALLBACK SettingsWindow::proc(HWND window, UINT msg, WPARAM wp, LPARAM l
             }
             return 0;
         }
-        case WM_COMMAND:
-            if (HIWORD(wp) == CBN_EDITCHANGE && LOWORD(wp) == 12) {
-                wchar_t text[160]{};
-                GetWindowTextW(self->zone_box, text, 160);
-                self->filter_zones(text);
-                return 0;
-            }
-            if (HIWORD(wp) == CBN_DROPDOWN || HIWORD(wp) == CBN_CLOSEUP) {
-                SetWindowPos(reinterpret_cast<HWND>(lp), HIWORD(wp) == CBN_DROPDOWN ? HWND_TOP : HWND_BOTTOM, 0, 0, 0,
-                             0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                return 0;
-            }
-            if (HIWORD(wp) == BN_CLICKED) switch (LOWORD(wp)) {
-                    case 1:
-                        self->apply();
-                        return 0;
-                    case 2:
-                        self->done = true;
-                        return 0;
-                    case 3:
-                        if (auto path = self->host.pick_folder(window)) {
-                            self->pending_dir = *path;
-                            self->path_caption();
-                        }
-                        return 0;
-                    case 4:
-                        self->update_prices();
-                        return 0;
-                    case 5:
-                        if (self->host.open_membership) self->host.open_membership(window);
-                        self->sync_ads();
-                        return 0;
-                }
-            break;
+        case WM_CLOSE:
+            DestroyWindow(window);
+            return 0;
+        case WM_DESTROY: {
+            MSG leftover{};
+            while (PeekMessageW(&leftover, window, kPriceDone, kPriceDone, PM_REMOVE))
+                delete reinterpret_cast<PriceNote*>(leftover.lParam);
+            self->hwnd = nullptr;
+            self->zone_box = nullptr;
+            if (self->zone_font) DeleteObject(self->zone_font);
+            self->zone_font = nullptr;
+            self->pixel_text.release();
+            if (self->host.closed) self->host.closed();
+            return 0;
+        }
     }
     return DefWindowProcW(window, msg, wp, lp);
-}
-void SettingsWindow::create_fields(const Add& add, const DialogStyle& style) {
-    auto caption = [&](bool button, const char* key, DWORD flags, int x, int y, int w, int h, int id) {
-        HWND child = add(button ? L"BUTTON" : L"STATIC", label(key).c_str(), flags, x, y, w, h, id);
-        style_control(child, style, button);
-        captions.push_back({child, key});
-        return child;
-    };
-    auto combo = [&](const char* key, int y, int height, int id, bool editable = false) {
-        caption(false, key, 0, 16, y + 2, 170, 22, 0);
-        return add(L"COMBOBOX", L"",
-                   (editable ? CBS_DROPDOWN | CBS_AUTOHSCROLL : CBS_DROPDOWNLIST) | WS_VSCROLL | WS_TABSTOP, 200, y,
-                   274, height, id);
-    };
-    auto group = [&](const char* key, int y) { caption(false, key, 0, 16, y, 460, 22, 0); };
-    content_dip = 860;
-    group("groupGeneral", 8);
-    zone_box = combo("timezone", 32, 240, 12, true);
-    zone_error = add(L"STATIC", L"", 0, 200, 60, 274, 18, 40);
-    week_box = combo("weekStarts", 118, 160, 13);
-    group("groupCost", 156);
-    mode_box = combo("costMode", 180, 200, 11);
-    constexpr DWORD check = BS_AUTOCHECKBOX | WS_TABSTOP;
-    holiday_box = caption(true, "holidayLong", check, 16, 216, 460, 36, 22);
-    price_label = add(L"STATIC", L"", 0, 16, 258, 460, 22, 41);
-    update_button = caption(true, "updatePrices", WS_TABSTOP, 16, 284, 220, 28, 4);
-    group("groupBall", 328);
-    face_box = combo("ballFace", 352, 160, 20);
-    top_box = caption(true, "alwaysOnTop", check, 16, 388, 220, 24, 15);
-    opacity_box = combo("opacity", 418, 160, 16);
-    caption(false, "onBall", 0, 16, 454, 200, 22, 0);
-    for (int i = 0; i < burndot::kSourceCount; ++i) {
-        const int y = 480 + i * 28;
-        source_checks[i] = add(L"BUTTON", L"", check, 16, y, 240, 24, 17 + i);
-        style_control(source_checks[i], style, true);
-        source_status[i] = add(L"STATIC", L"", 0, 270, y, 200, 24, 50 + i);
-    }
-    group("groupData", 628);
-    caption(false, "dataFolder", 0, 16, 652, 180, 22, 0);
-    path_label = add(L"STATIC", L"", 0, 16, 676, 460, 36, 14);
-    caption(true, "browse", WS_TABSTOP, 16, 718, 140, 28, 3);
-    group("groupAds", 760);
-    intensity_box = combo("adIntensity", 788, 160, 23);
-    close_ads_button = caption(true, "closeAds", WS_TABSTOP, 16, 828, 220, 28, 5);
-    status_label = add(L"STATIC", L"", 0, 16, 868, 460, 36, 21);
-    caption(true, "apply", WS_TABSTOP | BS_DEFPUSHBUTTON, 260, 916, 100, 30, 1);
-    caption(true, "close", WS_TABSTOP, 370, 916, 100, 30, 2);
-    content_dip = 960;
 }
 }  // namespace ui

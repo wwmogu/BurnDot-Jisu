@@ -1,0 +1,85 @@
+#pragma once
+
+// settings.json: the user's choices and how they are loaded and saved.
+
+#include "burndot/source.hpp"
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace burndot {
+
+// The Theme setting: follow the Windows app mode, or always dark, or always light.
+enum class ThemeChoice { System, Dark, Light };
+
+inline ThemeChoice theme_choice_from_name(std::string_view name) {
+    if (name == "dark") return ThemeChoice::Dark;
+    if (name == "light") return ThemeChoice::Light;
+    return ThemeChoice::System;
+}
+
+inline const char* theme_choice_name(ThemeChoice choice) {
+    switch (choice) {
+        case ThemeChoice::Dark:
+            return "dark";
+        case ThemeChoice::Light:
+            return "light";
+        case ThemeChoice::System:
+            break;
+    }
+    return "system";
+}
+
+// Whether the light palette is used. High contrast still replaces the colours of either palette.
+inline bool theme_is_light(ThemeChoice choice, bool system_prefers_light) {
+    return choice == ThemeChoice::Light || (choice == ThemeChoice::System && system_prefers_light);
+}
+
+struct Settings {
+    std::string language = "zh";
+    std::string cost_mode = "auto";
+    std::string timezone = "local";
+    std::string start_of_week = "monday";
+    std::optional<int> ball_x;
+    std::optional<int> ball_y;
+    bool always_on_top = true;
+    // The idle opacity, 40 to 100 (100: never fade). Used while the ball rests: tucked at an edge, or
+    // after kBallIdleMs without interaction. Hover, focus, drag, an open card or menu and high contrast stay
+    // fully opaque. Saved as "idleOpacity"; a file with only the older "opacity" key keeps a value under
+    // 100 and otherwise starts at 70. Applied in memory even when no data folder is selected.
+    int opacity_percent = 70;
+    // todayCost, todayTokens, or weekCost. A saved "icon" or any other value loads as todayCost.
+    std::string ball_face = "todayCost";
+    // Bits follow source_registry() mask_bit. A 0.2.2 file that stored 7 still means
+    // Claude+Codex+Grok and leaves newer sources off the ball until the user checks them.
+    // A missing key uses every current source.
+    int ball_sources = kAllSourceMask;
+    bool exclude_cn_holidays = false;
+    // system, dark, or light. A missing key or any other value loads as system.
+    std::string theme = "system";
+    // A built-in skin id (see skin_id in skin.hpp) or "local:<id>" for a skin in <data folder>/skins
+    // (see normalize_skin_setting). A missing key or any other value loads as bite.
+    std::string skin = "bite";
+};
+
+// Whether going from `before` to `after` changes what a scan reports (cost mode, time zone, week start,
+// language, the holiday rule), so that Settings starts a new scan. The look of the ball and the card (theme,
+// skin, face, sources on the ball, opacity, always on top) only needs a repaint. The data folder is not a
+// Settings field; changing it always rescans.
+inline bool settings_need_rescan(const Settings& before, const Settings& after) {
+    return before.cost_mode != after.cost_mode || before.timezone != after.timezone ||
+           before.start_of_week != after.start_of_week || before.language != after.language ||
+           before.exclude_cn_holidays != after.exclude_cn_holidays;
+}
+
+// Missing file yields defaults and writes nothing.
+// The compatibility language parameter is ignored by this Chinese-only edition.
+Settings load_settings(const std::filesystem::path& data_dir, std::string_view default_language = "zh");
+// Maps a system locale name such as "zh-CN" or "en_US.UTF-8" to a supported UI language ("zh" or "en").
+std::string language_for_locale(std::string_view locale_name);
+// Empty data_dir fails and writes nothing.
+bool save_settings(const std::filesystem::path& data_dir, const Settings& settings, std::string& error);
+
+}  // namespace burndot

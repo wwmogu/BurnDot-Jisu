@@ -1,6 +1,9 @@
 #include "test_runner.hpp"
 
-#include "burndot/burndot.hpp"
+#include "burndot/discover.hpp"
+#include "burndot/parse.hpp"
+#include "burndot/source.hpp"
+#include "burndot/time.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -147,9 +150,9 @@ TEST(claude_offset_timestamp_and_discovery_skip_secrets) {
 
     burndot::DiscoverOptions options;
     options.home = root / "nope";
-    options.claude_roots = {root};
-    options.load_codex = false;
-    options.load_grok = false;
+    options.roots_of(burndot::Source::Claude) = {root};
+    options.set_loaded(burndot::Source::Codex, false);
+    options.set_loaded(burndot::Source::Grok, false);
     auto found = burndot::discover_logs(options);
     CHECK_EQ(found.files.size(), 1u);
     CHECK_EQ(found.files[0].project, "alpha");

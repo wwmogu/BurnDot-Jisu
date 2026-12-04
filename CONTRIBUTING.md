@@ -1,6 +1,6 @@
 # Contributing
 
-This tree is **BurnDot 极速版**, a satirical unofficial fork of BurnDot 0.5.1. User-facing text is Chinese; README.md is Chinese. Release zip name: `BurnDot-Jisu-0.5.1-jisu1-windows-x64.zip`. Executables: `burndot-jisu.exe`, `burndot-jisu-cli.exe`. Do not ship a data folder in the zip.
+This tree is **BurnDot 极速版**, a satirical unofficial fork of BurnDot 0.6.0. User-facing text is Chinese; README.md is Chinese. Release zip name: `BurnDot-Jisu-0.6.0-jisu1-windows-x64.zip`. Executables: `burndot-jisu.exe`, `burndot-jisu-cli.exe`. Do not ship a data folder in the zip.
 
 The sections below are the upstream BurnDot contributor guide; read them with the fork names above in mind.
 
@@ -100,7 +100,7 @@ BurnDot follows [Semantic Versioning 2.0.0](https://semver.org/): `MAJOR.MINOR.P
 The version is written in two places and they must match:
 
 - `CMakeLists.txt`: `project(burndot VERSION X.Y.Z ...)`. This feeds the Windows version resources and the application manifest (`ui/app.manifest.in`) of the executables.
-- `include/burndot/burndot.hpp`: `kVersion = "X.Y.Z"`. This feeds `--version`, the report header, the Linux price-download User-Agent, and the text summary.
+- `include/burndot/version.hpp`: `kVersion = "X.Y.Z"`. This feeds `--version`, the report header, the Linux price-download User-Agent, and the text summary.
 
 `scripts/package_windows.ps1` refuses to package when the two differ.
 

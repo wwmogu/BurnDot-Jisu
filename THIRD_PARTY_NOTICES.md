@@ -1,6 +1,6 @@
 # Fork notice
 
-BurnDot 极速版 is a satirical unofficial fork of BurnDot 0.5.1
+BurnDot 极速版 is a satirical unofficial fork of BurnDot, based on v0.6.0
 (https://github.com/wwmogu/BurnDot), which is MIT licensed. The upstream
 copyright and license are in LICENSE. The notices below are inherited from
 BurnDot for the vendored libraries (yyjson and zstd).
