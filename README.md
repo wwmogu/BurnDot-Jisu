@@ -8,6 +8,12 @@
 
 数据文件夹、设置文件和可执行文件名都和正式版 BurnDot 错开，两套可以同时安装，互不影响。
 
+## 使用体验
+
+<a href="https://wwmogu.github.io/BurnDot-Jisu/#experience"><img src="https://wwmogu.github.io/BurnDot-Jisu/media/poster.webp" width="220" alt="观看 22 秒旧版实录，桌面悬浮球旁的用量面板正在派发虾仁炒饭券"></a>
+
+[播放 22 秒旧版实录](https://wwmogu.github.io/BurnDot-Jisu/#experience) · [逛逛 BurnDot 极速营业厅](https://wwmogu.github.io/BurnDot-Jisu/) · [极速入口 · 下载 Windows 版](https://github.com/wwmogu/BurnDot-Jisu/releases/latest)
+
 ## 它会做什么、不会做什么
 
 - 只读本机日志，不会上传用量。
@@ -18,7 +24,7 @@
 
 ## 安装（Windows x64）
 
-1. 源码构建见下文。发布包的文件名是 `BurnDot-Jisu-0.6.0-jisu1-windows-x64.zip`，校验文件是 `SHA256SUMS.txt`。
+1. 从[极速版发布页](https://github.com/wwmogu/BurnDot-Jisu/releases/latest)下载 Windows x64 压缩包和 `SHA256SUMS.txt`。本版压缩包名为 `BurnDot-Jisu-0.6.0-jisu1-windows-x64.zip`。
 2. 用 PowerShell 校验：`Get-FileHash <zip> -Algorithm SHA256`，对照校验和。
 3. 解压到任意目录，双击 `burndot-jisu.exe` 打开悬浮球。这是 Windows 发布包里唯一的程序。
 4. 程序没有数字签名，SmartScreen 可能会提示，这是预期情况。若缺少 `VCRUNTIME140.dll`，请安装 Microsoft Visual C++ 可再发行组件（x64）。
